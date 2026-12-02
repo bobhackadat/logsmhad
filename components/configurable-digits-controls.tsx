@@ -62,7 +62,7 @@ function getBlockLabels(localize: (text: string) => string): Record<ControlKey, 
     stake: localize('Stake'),
     duration: localize('Duration'),
     prediction: localize('Prediction'),
-    buy: localize('Buy button'),
+    buy: localize('ATM button'),
   };
 }
 
