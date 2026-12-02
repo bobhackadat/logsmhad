@@ -247,10 +247,10 @@ export function TradeControls({
           {isBuying
             ? localize('Purchasing...')
             : proposal
-              ? localize('Buy @ {{price}} USD', {
+              ? localize('ATM @ {{price}} USD', {
                   price: formatAmount(proposal.askPrice, locale),
                 })
-              : localize('Buy Contract')}
+              : localize('ATM Contract')}
         </Button>
       </div>
 
