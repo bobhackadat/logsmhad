@@ -147,8 +147,8 @@ export function ConfigurableBuyButton({
   const label = isBuying
     ? localize('Purchasing...')
     : proposal
-      ? localize('Buy @ {{price}} USD', { price: formatAmount(proposal.askPrice, locale) })
-      : localize('Buy Contract');
+      ? localize('ATM @ {{price}} USD', { price: formatAmount(proposal.askPrice, locale) })
+      : localize('ATM Contract');
 
   const variants: Record<StyleVariant, () => React.ReactNode> = {
     // a — pill (current)
