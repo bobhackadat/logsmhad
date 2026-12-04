@@ -34,7 +34,10 @@ export function SessionPerformancePanel({ className }: { className?: string }) {
   const { stats, resetStats } = useSessionStats();
 
   const isProfit = stats.netProfit >= 0;
-  // Currency figure exactly as specified: `+$0.00` / `-$0.00`.
+  // Currency figure exactly as specified: `+$66.92` / `-$10.00` — the minus
+  // sign sits BEFORE the `$`, and the value is rounded to two decimals by
+  // `formatAmount` (which formats the magnitude, so `-0` or a sub-half-cent
+  // float artifact like -1e-14 can never print `-0.00`; it shows `+$0.00`).
   const netLabel = `${isProfit ? '+' : '-'}$${formatAmount(Math.abs(stats.netProfit), locale)}`;
 
   return (

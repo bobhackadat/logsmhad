@@ -1,8 +1,19 @@
+# Dependencies
 node_modules/
+
+# Build output / generated artifacts
 .next/
 out/
-.env
+dist/
+build/
+.vercel/
+
+# TypeScript incremental build info
+*.tsbuildinfo
+tsconfig.tsbuildinfo
+
+# Misc
 .env.local
-.env.development.local
-.env.test.local
-.env.production.local
+.env.*.local
+npm-debug.log*
+.DS_Store

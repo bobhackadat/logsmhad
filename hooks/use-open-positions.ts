@@ -8,8 +8,16 @@ export interface OpenPosition {
   contract_type: string;
   buy_price: string;
   bid_price: string;
+  /** Final sale proceeds — `0` (or absent) while the contract is still open, and on a lost contract. */
+  sell_price?: string | number | null;
   payout: string;
-  profit: string;
+  /**
+   * Deriv's authoritative realized profit/loss for the contract (`+66.92` on a
+   * win, `-10.00` on a loss). The proposal_open_contract schema allows it to be
+   * absent/null before the contract settles, and the runtime payload is not
+   * validated, so consumers must treat it as optional and numeric-or-string.
+   */
+  profit?: string | number | null;
   profit_percentage: number;
   longcode: string;
   underlying_symbol: string;
