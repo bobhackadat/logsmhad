@@ -9,7 +9,14 @@ export interface OpenPosition {
   buy_price: string;
   bid_price: string;
   payout: string;
-  profit: string;
+  /**
+   * Deriv's authoritative realized profit/loss once settled — a numeric
+   * STRING (e.g. `"-10.00"` on a loss, `"66.92"` on a win), absent while
+   * open. Consumers must treat it as `string | number | null | undefined`.
+   */
+  profit: string | number | null | undefined;
+  /** Realized proceeds on close (`0` on a loss); absent while open. */
+  sell_price?: string | number | null;
   profit_percentage: number;
   longcode: string;
   underlying_symbol: string;
@@ -85,8 +92,12 @@ export function useOpenPositions(
 
       setPositions((prev) => {
         const map = new Map(prev.map((p) => [p.contract_id, p]));
-        // Always upsert the latest data (including exit_spot/exit_spot_time on close)
-        map.set(contract.contract_id, contract);
+        const existing = map.get(contract.contract_id);
+        // Merge, never replace: a settlement push can omit fields the earlier
+        // snapshot carried (e.g. tick_stream/entry_spot on the final update, or
+        // profit arriving only on the last message). A plain `set` would drop
+        // them and downstream consumers (charts, stats) would read holes.
+        map.set(contract.contract_id, existing ? { ...existing, ...contract } : contract);
         return Array.from(map.values());
       });
 
