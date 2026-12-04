@@ -18,8 +18,10 @@ import { DigitStatsBar } from './digit-stats-bar';
 import { TradeControls } from './trade-controls';
 import { ConfigurableDigitsControls, ConfigurableBuyButton } from './configurable-digits-controls';
 import { TradeTypeChips } from '@/components/custom/trade-type-chips';
+import { SessionPerformancePanel } from './session-performance-panel';
 import { SymbolSelector } from '@/components/custom/symbol-selector';
 import { ThemeToggle } from '@/components/custom/theme-toggle';
+import type { OpenPosition } from '@/hooks/use-open-positions';
 import type {
   AuthState,
   DerivAccount,
@@ -30,6 +32,7 @@ import type {
   BuyResult,
 } from '@deriv/core';
 import type { ContractMode, TradeType, DigitStats } from '../lib/types';
+import { useSessionTradeTracking } from '@/hooks/use-session-stats';
 import { ALL_CONTROL_KEYS } from '../lib/app-config';
 import type { ControlKey, DigitsAppConfig } from '../lib/app-config';
 
@@ -104,6 +107,14 @@ export interface DigitsViewProps {
   buyResult: BuyResult | null;
   buyError: string | null;
   clearBuyResult: () => void;
+
+  /**
+   * Live open/settling positions from the proposal_open_contract stream —
+   * feeds the SESSION PERFORMANCE panel so every real settled trade is
+   * counted once across all digit modes. Optional for editor previews that
+   * do not wire trading state through.
+   */
+  openPositions?: OpenPosition[];
   // Branding (used by preview route; no-op in the real app)
   logoSrc?: string;
   appName?: string;
@@ -163,6 +174,7 @@ export function DigitsView({
   buyResult,
   buyError,
   clearBuyResult,
+  openPositions,
   logoSrc,
   appName,
   showAppName,
@@ -197,6 +209,10 @@ export function DigitsView({
   const { localize, locale } = useAppTranslations();
   const digitTradeTypeOptions = getDigitTradeTypeOptions(localize);
   const [showLoginPrompt, setShowLoginPrompt] = useState(false);
+
+  // Book every real settled contract (is_sold / status won|lost) into the
+  // unified session stats shared by Matches/Differs, Over/Under and Even/Odd.
+  useSessionTradeTracking(openPositions);
 
   // Logged-out Buy opens the login/sign-up prompt instead of sending a buy that
   // would fail with a "Purchase Failed" toast. One gate covers every Buy
@@ -357,6 +373,9 @@ export function DigitsView({
           /* No-code mobile layout: a single, reorderable column of blocks. */
           <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
             <div className="mx-auto flex w-full max-w-md flex-col gap-3 px-3 py-3">
+              {/* Session stats are shared by every digit trade mode, so the
+                  panel sits above the configurable blocks in all three. */}
+              {!isLoading && <SessionPerformancePanel />}
               {isLoading ? <Skeleton className="h-[420px] w-full rounded-xl" /> : renderConfigurable()}
             </div>
           </div>
@@ -386,23 +405,29 @@ export function DigitsView({
              mobile column. */
           <div className="flex w-full max-w-5xl mx-auto flex-col px-4 py-4 pb-24">
             {isLoading ? (
-              <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_440px]">
-                <Skeleton className="h-[420px] w-full rounded-xl" />
-                <Skeleton className="h-[420px] w-full rounded-xl" />
-              </div>
+              <>
+                <Skeleton className="mb-4 h-[120px] w-full rounded-xl" />
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_440px]">
+                  <Skeleton className="h-[420px] w-full rounded-xl" />
+                  <Skeleton className="h-[420px] w-full rounded-xl" />
+                </div>
+              </>
             ) : (
-              <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_440px]">
-                <Card data-testid="market-column">
-                  <CardContent className="pt-4">
-                    {renderConfigurable(MARKET_COLUMN_KEYS, false)}
-                  </CardContent>
-                </Card>
-                <Card data-testid="controls-column">
-                  <CardContent className="pt-4">
-                    {renderConfigurable(CONTROLS_COLUMN_KEYS)}
-                  </CardContent>
-                </Card>
-              </div>
+              <>
+                <SessionPerformancePanel className="mb-4" />
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_440px]">
+                  <Card data-testid="market-column">
+                    <CardContent className="pt-4">
+                      {renderConfigurable(MARKET_COLUMN_KEYS, false)}
+                    </CardContent>
+                  </Card>
+                  <Card data-testid="controls-column">
+                    <CardContent className="pt-4">
+                      {renderConfigurable(CONTROLS_COLUMN_KEYS)}
+                    </CardContent>
+                  </Card>
+                </div>
+              </>
             )}
           </div>
         )
@@ -428,6 +453,9 @@ export function DigitsView({
                 options={digitTradeTypeOptions}
                 onValueChange={setTradeType}
               />
+
+              {/* Shared session stats — visible in all three digit modes. */}
+              <SessionPerformancePanel className="shrink-0" />
 
               <Card className="shrink-0 border shadow-sm mb-12">
                 <CardContent className="flex flex-col p-3 pt-3 sm:p-6 sm:pt-4 pb-2 sm:pb-6">
@@ -498,70 +526,77 @@ export function DigitsView({
            in the no-code grid (useIsMobile initialises to false). */
         <div className="flex w-full max-w-5xl mx-auto flex-col px-4 py-4 pb-24">
           {isLoading ? (
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_440px]">
-              <Skeleton className="h-[420px] w-full rounded-xl" />
-              <Skeleton className="h-[420px] w-full rounded-xl" />
-            </div>
+            <>
+              <Skeleton className="mb-4 h-[120px] w-full rounded-xl" />
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_440px]">
+                <Skeleton className="h-[420px] w-full rounded-xl" />
+                <Skeleton className="h-[420px] w-full rounded-xl" />
+              </div>
+            </>
           ) : (
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_440px]">
-              <Card data-testid="market-column">
-                <CardContent className="flex flex-col gap-4 pt-4">
-                  <SymbolSelector
-                    symbols={symbols}
-                    activeSymbol={activeSymbol}
-                    onSymbolChange={selectSymbol}
-                  />
-                  <div className="flex flex-1 items-center justify-center min-h-32">
-                    <CurrentTickDisplay
-                      tick={currentTick}
-                      lastDigit={lastDigit}
+            <>
+              {/* Shared session stats — visible in all three digit modes. */}
+              <SessionPerformancePanel className="mb-4" />
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_440px]">
+                <Card data-testid="market-column">
+                  <CardContent className="flex flex-col gap-4 pt-4">
+                    <SymbolSelector
+                      symbols={symbols}
                       activeSymbol={activeSymbol}
-                      pipSize={pipSize}
+                      onSymbolChange={selectSymbol}
                     />
-                  </div>
-                  {/* Digit stats — hidden for Even/Odd */}
-                  {tradeType !== 'even-odd' && (
-                    <DigitStatsBar
-                      digitStats={digitStats}
+                    <div className="flex flex-1 items-center justify-center min-h-32">
+                      <CurrentTickDisplay
+                        tick={currentTick}
+                        lastDigit={lastDigit}
+                        activeSymbol={activeSymbol}
+                        pipSize={pipSize}
+                      />
+                    </div>
+                    {/* Digit stats — hidden for Even/Odd */}
+                    {tradeType !== 'even-odd' && (
+                      <DigitStatsBar
+                        digitStats={digitStats}
+                        selectedDigit={selectedDigit}
+                        onDigitSelect={setSelectedDigit}
+                      />
+                    )}
+                  </CardContent>
+                </Card>
+                <Card data-testid="controls-column">
+                  <CardContent className="flex flex-col gap-4 pt-4">
+                    {/* Rendered inside the controls card, so the edge fade is
+                        drawn in the card colour rather than the page background. */}
+                    <TradeTypeChips
+                      backdrop="card"
+                      value={tradeType}
+                      options={digitTradeTypeOptions}
+                      onValueChange={setTradeType}
+                    />
+                    <TradeControls
+                      tradeType={tradeType}
+                      contractMode={contractMode}
+                      onContractModeChange={setContractMode}
                       selectedDigit={selectedDigit}
-                      onDigitSelect={setSelectedDigit}
+                      isConnected={isConnected}
+                      stake={stake}
+                      onStakeChange={setStake}
+                      duration={duration}
+                      onDurationChange={setDuration}
+                      durationLimits={durationLimits}
+                      proposal={proposal}
+                      isProposalLoading={isProposalLoading}
+                      onBuy={handleBuy}
+                      isBuying={isBuying}
+                      buyResult={buyResult}
+                      buyError={buyError}
+                      onClearBuyResult={clearBuyResult}
+                      isAuthenticated={authState === 'authenticated'}
                     />
-                  )}
-                </CardContent>
-              </Card>
-              <Card data-testid="controls-column">
-                <CardContent className="flex flex-col gap-4 pt-4">
-                  {/* Rendered inside the controls card, so the edge fade is
-                      drawn in the card colour rather than the page background. */}
-                  <TradeTypeChips
-                    backdrop="card"
-                    value={tradeType}
-                    options={digitTradeTypeOptions}
-                    onValueChange={setTradeType}
-                  />
-                  <TradeControls
-                    tradeType={tradeType}
-                    contractMode={contractMode}
-                    onContractModeChange={setContractMode}
-                    selectedDigit={selectedDigit}
-                    isConnected={isConnected}
-                    stake={stake}
-                    onStakeChange={setStake}
-                    duration={duration}
-                    onDurationChange={setDuration}
-                    durationLimits={durationLimits}
-                    proposal={proposal}
-                    isProposalLoading={isProposalLoading}
-                    onBuy={handleBuy}
-                    isBuying={isBuying}
-                    buyResult={buyResult}
-                    buyError={buyError}
-                    onClearBuyResult={clearBuyResult}
-                    isAuthenticated={authState === 'authenticated'}
-                  />
-                </CardContent>
-              </Card>
-            </div>
+                  </CardContent>
+                </Card>
+              </div>
+            </>
           )}
         </div>
       )}
