@@ -16,6 +16,8 @@ import { formatAmount } from '@/lib/locale-format';
 import { CurrentTickDisplay } from './current-tick-display';
 import { DigitStatsBar } from './digit-stats-bar';
 import { TradeControls } from './trade-controls';
+import { SessionPerformancePanel } from './session-performance-panel';
+import { useSessionStats } from '@/hooks/use-session-stats';
 import { ConfigurableDigitsControls, ConfigurableBuyButton } from './configurable-digits-controls';
 import { TradeTypeChips } from '@/components/custom/trade-type-chips';
 import { SymbolSelector } from '@/components/custom/symbol-selector';
@@ -104,6 +106,10 @@ export interface DigitsViewProps {
   buyResult: BuyResult | null;
   buyError: string | null;
   clearBuyResult: () => void;
+  /** Settled + open contracts from the shared POC stream — drives Session Performance. */
+  openPositions?: import('@/hooks/use-open-positions').OpenPosition[];
+  /** Shared WS instance for the session-stats safety-net listener. */
+  ws?: import('@deriv/core').DerivWS | null;
   // Branding (used by preview route; no-op in the real app)
   logoSrc?: string;
   appName?: string;
@@ -163,6 +169,8 @@ export function DigitsView({
   buyResult,
   buyError,
   clearBuyResult,
+  openPositions,
+  ws,
   logoSrc,
   appName,
   showAppName,
