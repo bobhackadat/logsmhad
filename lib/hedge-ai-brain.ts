@@ -24,6 +24,14 @@
  *   MEAN_REVERSION – edge-digits over-represented, reversion expected
  *   TRAP_SHIELD   – recent trap signatures detected → block trading
  *   SCANNING      – insufficient data / low agreement → wait
+ *
+ * Adversary Shield (5 traps → TRAP_SHIELD + shouldTrade = false):
+ *   EDGE_Z_SPIKE        – edge-cluster (0,1,8,9) Z-score > 2.0σ
+ *   SINGLE_TICK_FAKEOUT – isolated middle digit right after ≥3 edges
+ *   WHIPSAW_CHOP        – Edge-Middle-Edge-Middle alternation in last 6
+ *   BOUNDARY_MAGNET     – razor-edge digits 1/8 appear ≥4× in last 10
+ *   POST_DIP_COOLDOWN   – after a non-double-win cycle: 3-tick cooldown
+ *                         plus a +5% stricter confidence bar per strike
  */
 
 export type HedgeRegime =
@@ -88,6 +96,12 @@ export class HedgeAIBrain {
   private ticksTrained = 0;
   private warmedUp = false;
 
+  // ---- Post-Dip Cooldown (Adversary Shield trap #5) ------------------
+  /** Remaining live ticks during which trading is blocked after a dip. */
+  private cooldownTicksRemaining = 0;
+  /** Number of consecutive losing cycles → each adds +5% to the bar. */
+  private strictPenaltyStacks = 0;
+
   constructor() {
     this.reset();
   }
@@ -137,6 +151,8 @@ export class HedgeAIBrain {
       tick.digit <= 9
     ) {
       this.ingest(tick);
+      // A valid live tick advances the post-dip cooldown countdown.
+      if (this.cooldownTicksRemaining > 0) this.cooldownTicksRemaining -= 1;
     }
 
     const n = this.buffer.length;
@@ -196,6 +212,13 @@ export class HedgeAIBrain {
     const activeTraps = this.detectTraps();
     const mzr = this.middleZoneRateRaw();
     const edgeRun = this.trailingEdgeRunLength();
+
+    // Post-Dip Cooldown: while the shield is counting down, surface it as
+    // an active trap so the regime classifier blocks trading outright.
+    if (this.cooldownTicksRemaining > 0 && activeTraps.indexOf('POST_DIP_COOLDOWN') === -1) {
+      activeTraps.push('POST_DIP_COOLDOWN');
+    }
+
     const regime = this.classifyRegime({
       confidence,
       blended,
@@ -206,10 +229,17 @@ export class HedgeAIBrain {
       pKnnMatches: pKnn.matches,
     });
 
+    // +5% stricter confidence bar per stacked losing cycle (+5 absolute
+    // points on the 0–100 scale per consecutive non-double-win outcome).
+    const effectiveThreshold = Math.min(
+      100,
+      confidenceThreshold * (1 + 0.05 * this.strictPenaltyStacks),
+    );
+
     const enoughData = n >= HedgeAIBrain.MIN_TICKS_TO_TRADE && this.warmedUp;
     const shouldTrade =
       enoughData &&
-      confidence >= confidenceThreshold &&
+      confidence >= effectiveThreshold &&
       regime !== 'TRAP_SHIELD' &&
       regime !== 'SCANNING';
 
@@ -228,6 +258,30 @@ export class HedgeAIBrain {
     return this.buffer.slice();
   }
 
+  /**
+   * Report the outcome of a completed hedge cycle to the Adversary Shield.
+   *
+   * When `wasDoubleWin === false` (a "dip": at least one leg lost, i.e. the
+   * cycle ended on an edge digit), the brain enforces:
+   *   - POST_DIP_COOLDOWN: the next 3 ticks are blocked from trading
+   *     (regime = 'TRAP_SHIELD', shouldTrade = false), and
+   *   - a +5% stricter confidence bar applied on subsequent ticks. Each
+   *     consecutive losing cycle stacks another +5%; a double-win clears
+   *     the stack entirely.
+   */
+  recordCycleOutcome(wasDoubleWin: boolean): void {
+    if (wasDoubleWin) {
+      // Clean cycle → release any lingering cooldown and penalty stacks.
+      this.cooldownTicksRemaining = 0;
+      this.strictPenaltyStacks = 0;
+      return;
+    }
+    // Dip detected → 3-tick cooldown (extended if one is still running)
+    // and stack the +5% confidence-bar penalty.
+    this.cooldownTicksRemaining = Math.max(this.cooldownTicksRemaining, 3);
+    this.strictPenaltyStacks += 1;
+  }
+
   /** Reset all internal state. */
   reset(): void {
     this.buffer = [];
@@ -240,6 +294,8 @@ export class HedgeAIBrain {
     this.digitWindow = [];
     this.ticksTrained = 0;
     this.warmedUp = false;
+    this.cooldownTicksRemaining = 0;
+    this.strictPenaltyStacks = 0;
   }
 
   // ==================================================================
@@ -565,7 +621,101 @@ export class HedgeAIBrain {
       traps.push('THIN_QUOTES');
     }
 
+    // ---- Adversary Shield: 5-Trap detection --------------------------
+
+    // Shield Trap 1: EDGE_Z_SPIKE — edge-cluster (0,1,8,9) frequency is
+    // spiking > 2.0σ above its historical standard deviation. We compare
+    // the trailing-10 edge count against a rolling mean/σ computed over
+    // every aligned 10-tick window in the buffer.
+    if (this.isEdgeZSpike()) {
+      traps.push('EDGE_Z_SPIKE');
+    }
+
+    // Shield Trap 2: SINGLE_TICK_FAKEOUT — an isolated middle digit
+    // (2–7) appearing immediately after ≥3 consecutive edge digits, and
+    // followed (or bracketed) by edges again: a one-tick bait into the
+    // Double-Win zone before the edge cluster resumes. Scans the last
+    // 10 ticks so the signature is still flagged right after it forms.
+    if (last10.length >= 5) {
+      const s = last10;
+      let fakeout = false;
+      for (let j = 1; j + 1 < s.length; j++) {
+        if (!isMiddle(s[j])) continue;
+        // neighbors must be non-middle (i.e. edge) → truly isolated tick
+        if (isMiddle(s[j - 1]) || isMiddle(s[j + 1])) continue;
+        // ≥3 consecutive edges immediately before the bait tick
+        let run = 0;
+        for (let k = j - 1; k >= 0 && isEdge(s[k]); k--) run++;
+        if (run < 3) continue;
+        // edge resumes on the other side too (isolated, not a real flip)
+        if (isEdge(s[j + 1])) {
+          fakeout = true;
+          break;
+        }
+      }
+      if (fakeout) traps.push('SINGLE_TICK_FAKEOUT');
+    }
+
+    // Shield Trap 3: WHIPSAW_CHOP — rapid Edge→Middle→Edge→Middle
+    // alternation somewhere inside the last 6 ticks (4-tick chop window).
+    if (last6.length >= 4) {
+      const chop = (arr: number[]): boolean => {
+        for (let i = 0; i + 3 < arr.length; i++) {
+          const a = isEdge(arr[i]);
+          const b = isMiddle(arr[i + 1]);
+          const c = isEdge(arr[i + 2]);
+          const d = isMiddle(arr[i + 3]);
+          if (a && b && c && d) return true;
+        }
+        return false;
+      };
+      if (chop(last6)) traps.push('WHIPSAW_CHOP');
+    }
+
+    // Shield Trap 4: BOUNDARY_MAGNET — heavy hovering on razor-edge
+    // digits 1 and 8 (≥4 occurrences within the last 10 ticks).
+    const razorCount = last10.filter((d) => d === 1 || d === 8).length;
+    if (razorCount >= 4) traps.push('BOUNDARY_MAGNET');
+
     return traps;
+  }
+
+  /**
+   * EDGE_Z_SPIKE test: current trailing-10 edge-digit count vs. the mean
+   * and standard deviation of edge counts across all aligned 10-tick
+   * windows in the buffer. Returns true when z > 2.0σ.
+   */
+  private isEdgeZSpike(): boolean {
+    const len = this.buffer.length;
+    const WINDOW = 10;
+    if (len < WINDOW * 3) return false; // need enough windows for a σ
+
+    const edgeCountAt = (end: number): number => {
+      let c = 0;
+      for (let i = end - WINDOW; i < end; i++) if (isEdge(this.buffer[i].digit)) c++;
+      return c;
+    };
+
+    const current = edgeCountAt(len);
+
+    let sum = 0;
+    let sumSq = 0;
+    let n = 0;
+    for (let end = WINDOW; end <= len; end++) {
+      const c = edgeCountAt(end);
+      sum += c;
+      sumSq += c * c;
+      n++;
+    }
+    if (n < 3) return false;
+
+    const mean = sum / n;
+    const variance = Math.max(0, sumSq / n - mean * mean);
+    const sd = Math.sqrt(variance);
+    if (sd <= 1e-9) return false; // degenerate distribution → no spike claim
+
+    const z = (current - mean) / sd;
+    return z > 2.0;
   }
 
   private trailingEdgeRunLength(): number {
@@ -594,6 +744,19 @@ export class HedgeAIBrain {
 
     if (hasTrap('EDGE_STREAK') || hasTrap('ZIGZAG_EDGE')) {
       return 'TRAP_SHIELD';
+    }
+
+    // Adversary Shield: any of the 5 trap signatures (or an active
+    // post-dip cooldown) hard-blocks trading via TRAP_SHIELD.
+    const shieldTraps = [
+      'EDGE_Z_SPIKE',
+      'SINGLE_TICK_FAKEOUT',
+      'WHIPSAW_CHOP',
+      'BOUNDARY_MAGNET',
+      'POST_DIP_COOLDOWN',
+    ];
+    for (const t of shieldTraps) {
+      if (hasTrap(t)) return 'TRAP_SHIELD';
     }
 
     if (this.buffer.length < HedgeAIBrain.MIN_TICKS_TO_TRADE || !this.warmedUp) {
