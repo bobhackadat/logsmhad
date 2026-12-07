@@ -35,15 +35,15 @@
  *
  * Self-Learning MLP (12 → 8 → 1):
  *   A tiny fully-connected network refines P(next ∈ 2..7) from 12
- *   normalized features (rolling 10/25/50/100/250 middle-zone ratios,
+ * normalized features (rolling 10/25/50/100/250 middle-zone ratios,
  *   trailing edge-streak length, edge Z-score, boundary 1/8 count, and
  *   the tensor / Markov / KNN model probabilities). It is trained online
  *   via Counterfactual "What-If" Learning: every time a new tick lands,
  *   the brain replays the prediction it would have made for that digit
  *   and applies one Adam update toward the true outcome; bootstrap also
  *   runs several offline epochs over the seeded history. Its output is
- *   blended into the composite confidence. No persistence yet — weights
- *   live only in memory for the lifetime of the brain instance.
+ * blended into the composite confidence. Per-symbol checkpoints persist
+ * the live and best-calibrated weights in browser localStorage.
  */
 
 export type HedgeRegime =
@@ -98,8 +98,6 @@ export const HEDGE_MLP_FEATURE_COUNT = 12;
  * an internal LCG so every brain instance starts from the same small
  * symmetric init (He-style scaling), keeping behavior reproducible.
  *
- * NOTE: weights live purely in memory — no localStorage persistence
- * exists yet at this stage of the build-out.
  * ------------------------------------------------------------------
  */
 export class HedgeMLP {
@@ -202,6 +200,35 @@ export class HedgeMLP {
     return this.predict(features).y;
   }
 
+  /** Copy the trainable parameters in a stable, serializable order. */
+  getWeights(): number[] {
+    const weights: number[] = [];
+    for (const row of this.w1) for (const value of row) weights.push(value);
+    for (const value of this.b1) weights.push(value);
+    for (const row of this.w2) for (const value of row) weights.push(value);
+    for (const value of this.b2) weights.push(value);
+    return weights;
+  }
+
+  /** Restore serialized parameters and clear Adam history from the old model. */
+  setWeights(weights: number[]): boolean {
+    const expected = HedgeMLP.N_INPUT * HedgeMLP.N_HIDDEN
+      + HedgeMLP.N_HIDDEN
+      + HedgeMLP.N_HIDDEN * HedgeMLP.N_OUTPUT
+      + HedgeMLP.N_OUTPUT;
+    if (weights.length !== expected || !weights.every(Number.isFinite)) return false;
+
+    let p = 0;
+    for (const row of this.w1) for (let i = 0; i < row.length; i++) row[i] = weights[p++];
+    for (let i = 0; i < this.b1.length; i++) this.b1[i] = weights[p++];
+    for (const row of this.w2) for (let i = 0; i < row.length; i++) row[i] = weights[p++];
+    for (let i = 0; i < this.b2.length; i++) this.b2[i] = weights[p++];
+    this.m.fill(0);
+    this.v.fill(0);
+    this.t = 0;
+    return true;
+  }
+
   /**
    * One supervised Adam update for a single sample (x → target ∈ [0,1]).
    * Loss: binary cross-entropy with logistic output, tanh hidden layer.
@@ -292,6 +319,11 @@ export class HedgeAIBrain {
   private static readonly MLP_BOOTSTRAP_EPOCHS = 3;   // offline epochs
   private static readonly MLP_BLEND_W_MIN = 0.10;     // trust floor
   private static readonly MLP_BLEND_W_MAX = 0.30;     // trust ceiling
+  private static readonly PERSIST_EVERY_STEPS = 25;
+  private static readonly CALIBRATION_WINDOW = 50;
+  private static readonly MIN_CALIBRATION_SAMPLES = 8;
+  private static readonly CALIBRATION_DEGRADATION = 0.12;
+  private static readonly STORAGE_PREFIX = 'hedge-ai-brain.v1.';
 
   // ---- memory --------------------------------------------------------
   private buffer: HedgeTick[] = [];
@@ -317,6 +349,11 @@ export class HedgeAIBrain {
   private mlp: HedgeMLP = new HedgeMLP(HedgeAIBrain.MLP_LR);
   /** Counterfactual replay cursor (bootstrap trains across passes). */
   private mlpReplayIndex = 0;
+  private symbol: string | undefined;
+  private peakCheckpointWeights: number[] = [];
+  private peakBrier: number | null = null;
+  private calibrationScores: number[] = [];
+  private lastPersistedTrainSteps = 0;
 
   // ---- Post-Dip Cooldown (Adversary Shield trap #5) ------------------
   /** Remaining live ticks during which trading is blocked after a dip. */
@@ -324,8 +361,20 @@ export class HedgeAIBrain {
   /** Number of consecutive losing cycles → each adds +5% to the bar. */
   private strictPenaltyStacks = 0;
 
-  constructor() {
+  constructor(symbol?: string) {
     this.reset();
+    this.activate();
+    if (symbol) this.setSymbol(symbol);
+  }
+
+  /** Register this instance for symbol-scoped memory resets. */
+  activate(): void {
+    brainInstances.add(this);
+  }
+
+  /** Remove this instance from the reset registry when its owner unmounts. */
+  dispose(): void {
+    brainInstances.delete(this);
   }
 
   // ==================================================================
@@ -338,7 +387,7 @@ export class HedgeAIBrain {
    * tensor statistics before live trading begins.
    */
   bootstrap(history: HedgeTick[]): void {
-    this.reset();
+    this.resetState(false);
 
     const clean = history.filter(
       (t) =>
@@ -366,6 +415,30 @@ export class HedgeAIBrain {
     }
 
     this.warmedUp = true;
+    this.persistWeights();
+  }
+
+  /** Switch the brain to the saved MLP state for a Volatility symbol. */
+  setSymbol(symbol: string): void {
+    this.activate();
+    if (this.symbol === symbol) return;
+    this.persistWeights();
+    this.symbol = symbol;
+    this.resetState(true);
+    this.peakCheckpointWeights = [];
+    this.peakBrier = null;
+    this.calibrationScores = [];
+    const stored = this.readStoredWeights();
+    if (stored) {
+      if (this.mlp.setWeights(stored.liveWeights)) {
+        this.peakCheckpointWeights = stored.peakCheckpointWeights;
+        this.peakBrier = stored.peakBrier;
+        this.calibrationScores = stored.calibrationScores.slice(-HedgeAIBrain.CALIBRATION_WINDOW);
+      } else {
+        console.warn('[HedgeAIBrain] Ignoring invalid saved weights', { symbol });
+      }
+    }
+    this.lastPersistedTrainSteps = this.mlp.trainSteps;
   }
 
   /** Ingest one live tick and return the trade decision for the NEXT tick. */
@@ -391,6 +464,9 @@ export class HedgeAIBrain {
       // The next digit has landed → run the what-if replay: features
       // from the pre-tick context, label from the actual digit.
       if (preSnapshot) this.mlpCounterfactualTrain(preSnapshot, tick.digit);
+      if (this.mlp.trainSteps - this.lastPersistedTrainSteps >= HedgeAIBrain.PERSIST_EVERY_STEPS) {
+        this.persistWeights();
+      }
     }
 
     const n = this.buffer.length;
@@ -542,7 +618,17 @@ export class HedgeAIBrain {
    *     consecutive losing cycle stacks another +5%; a double-win clears
    *     the stack entirely.
    */
-  recordCycleOutcome(wasDoubleWin: boolean): void {
+  recordCycleOutcome(wasDoubleWin: boolean, predictedConfidence?: number): void {
+    if (predictedConfidence !== undefined && Number.isFinite(predictedConfidence)) {
+      const probability = Math.max(0, Math.min(1, predictedConfidence / 100));
+      const target = wasDoubleWin ? 1 : 0;
+      this.calibrationScores.push((probability - target) ** 2);
+      if (this.calibrationScores.length > HedgeAIBrain.CALIBRATION_WINDOW) {
+        this.calibrationScores.shift();
+      }
+      this.updateCalibrationCheckpoint();
+    }
+
     if (wasDoubleWin) {
       // Clean cycle → release any lingering cooldown and penalty stacks.
       this.cooldownTicksRemaining = 0;
@@ -557,6 +643,20 @@ export class HedgeAIBrain {
 
   /** Reset all internal state. */
   reset(): void {
+    this.resetState(true);
+  }
+
+  /** Clear both learned weights and the per-symbol calibration checkpoint. */
+  clearMemory(symbol?: string): void {
+    if (symbol && this.symbol !== symbol) return;
+    this.peakCheckpointWeights = [];
+    this.peakBrier = null;
+    this.calibrationScores = [];
+    this.lastPersistedTrainSteps = 0;
+    this.reset();
+  }
+
+  private resetState(resetMlp: boolean): void {
     this.buffer = [];
     this.tensor = new Float64Array(HedgeAIBrain.TENSOR_SIZE);
     this.tensorCtxTotals = new Float64Array(10 * 10);
@@ -569,8 +669,93 @@ export class HedgeAIBrain {
     this.warmedUp = false;
     this.cooldownTicksRemaining = 0;
     this.strictPenaltyStacks = 0;
-    this.mlp.reset(HedgeAIBrain.MLP_LR);
+    if (resetMlp) this.mlp.reset(HedgeAIBrain.MLP_LR);
     this.mlpReplayIndex = 0;
+  }
+
+  private storageKey(): string | null {
+    return this.symbol ? `${HedgeAIBrain.STORAGE_PREFIX}${encodeURIComponent(this.symbol)}` : null;
+  }
+
+  private readStoredWeights(): {
+    liveWeights: number[];
+    peakCheckpointWeights: number[];
+    peakBrier: number | null;
+    calibrationScores: number[];
+  } | null {
+    const key = this.storageKey();
+    if (!key || typeof window === 'undefined') return null;
+    try {
+      const raw = window.localStorage.getItem(key);
+      if (!raw) return null;
+      const saved = JSON.parse(raw) as {
+        version?: number;
+        liveWeights?: unknown;
+        peakCheckpointWeights?: unknown;
+        peakBrier?: unknown;
+        calibrationScores?: unknown;
+      };
+      if (
+        saved.version !== 1 ||
+        !Array.isArray(saved.liveWeights) ||
+        !saved.liveWeights.every((weight) => typeof weight === 'number' && Number.isFinite(weight)) ||
+        !Array.isArray(saved.peakCheckpointWeights) ||
+        !saved.peakCheckpointWeights.every((weight) => typeof weight === 'number' && Number.isFinite(weight))
+      ) return null;
+      return {
+        liveWeights: saved.liveWeights,
+        peakCheckpointWeights: saved.peakCheckpointWeights,
+        peakBrier: typeof saved.peakBrier === 'number' && Number.isFinite(saved.peakBrier)
+          ? saved.peakBrier
+          : null,
+        calibrationScores: Array.isArray(saved.calibrationScores)
+          ? saved.calibrationScores.filter((score): score is number =>
+            typeof score === 'number' && Number.isFinite(score) && score >= 0)
+          : [],
+      };
+    } catch (error) {
+      console.warn('[HedgeAIBrain] Could not read saved weights', { symbol: this.symbol, error });
+      return null;
+    }
+  }
+
+  private persistWeights(): void {
+    const key = this.storageKey();
+    if (!key || typeof window === 'undefined') return;
+    try {
+      window.localStorage.setItem(key, JSON.stringify({
+        version: 1,
+        liveWeights: this.mlp.getWeights(),
+        peakCheckpointWeights: this.peakCheckpointWeights.length > 0
+          ? this.peakCheckpointWeights
+          : this.mlp.getWeights(),
+        peakBrier: this.peakBrier,
+        calibrationScores: this.calibrationScores,
+      }));
+      this.lastPersistedTrainSteps = this.mlp.trainSteps;
+    } catch (error) {
+      console.warn('[HedgeAIBrain] Could not save weights', { symbol: this.symbol, error });
+    }
+  }
+
+  private updateCalibrationCheckpoint(): void {
+    if (this.calibrationScores.length < HedgeAIBrain.MIN_CALIBRATION_SAMPLES) return;
+    const brier = this.calibrationScores.reduce((sum, score) => sum + score, 0)
+      / this.calibrationScores.length;
+    if (this.peakBrier === null || brier < this.peakBrier) {
+      this.peakBrier = brier;
+      this.peakCheckpointWeights = this.mlp.getWeights();
+      this.persistWeights();
+      return;
+    }
+
+    if (
+      this.peakCheckpointWeights.length > 0 &&
+      brier - this.peakBrier >= HedgeAIBrain.CALIBRATION_DEGRADATION
+    ) {
+      this.mlp.setWeights(this.peakCheckpointWeights);
+      this.persistWeights();
+    }
   }
 
   // ==================================================================
@@ -1397,6 +1582,34 @@ export class HedgeAIBrain {
       if (this.tensorCtxTotals[i] > 0) seen++;
     }
     return seen;
+  }
+}
+
+const brainInstances = new Set<HedgeAIBrain>();
+
+/** Clear persisted and in-memory MLP state for one symbol, or every symbol. */
+export function resetBrainMemory(symbol?: string): void {
+  if (typeof window !== 'undefined') {
+    try {
+      if (symbol) {
+        window.localStorage.removeItem(
+          `hedge-ai-brain.v1.${encodeURIComponent(symbol)}`,
+        );
+      } else {
+        const keys: string[] = [];
+        for (let i = 0; i < window.localStorage.length; i++) {
+          const key = window.localStorage.key(i);
+          if (key?.indexOf('hedge-ai-brain.v1.') === 0) keys.push(key);
+        }
+        for (const key of keys) window.localStorage.removeItem(key);
+      }
+    } catch (error) {
+      console.warn('[HedgeAIBrain] Could not clear saved weights', { symbol, error });
+    }
+  }
+
+  for (const brain of brainInstances) {
+    brain.clearMemory(symbol);
   }
 }
 
