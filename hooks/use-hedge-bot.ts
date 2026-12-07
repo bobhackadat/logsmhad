@@ -81,6 +81,8 @@ const EMPTY_DECISION: HedgeDecision = {
   ticksTrained: 0,
 };
 
+const roundStake = (val: number) => Math.max(0.35, Math.round(val * 100) / 100);
+
 function toHedgeTick(tick: Tick, pipSize: number): HedgeTick {
   return {
     digit: getLastDigit(tick.quote, tick.pip_size ?? pipSize),
@@ -301,7 +303,7 @@ export function useHedgeBot({
       : 3;
     const maxSteps = Math.max(1, configuredMaxSteps);
     const liveBaseStake = settings.autoCompound
-      ? (settings.balance ?? 0) * settings.autoCompoundPercent / 100
+      ? roundStake(((settings.balance ?? 0) * settings.autoCompoundPercent) / 100)
       : settings.baseStake;
     if (!Number.isFinite(liveBaseStake) || liveBaseStake <= 0) {
       setLastSkipReason('A positive base stake or live balance is required.');
@@ -314,7 +316,7 @@ export function useHedgeBot({
 
     const remainingRecoverySteps = Math.max(1, maxSteps - recoveryStepRef.current);
     const cycleStake = liveBaseStake + recoveryTargetRef.current / remainingRecoverySteps;
-    const legStake = cycleStake / 2;
+    const legStake = roundStake(cycleStake / 2);
     cycleBusyRef.current = true;
     setError(null);
     setLastSkipReason(null);
@@ -332,7 +334,7 @@ export function useHedgeBot({
       const [overResponse, underResponse] = await Promise.all([
         ws.send<ProposalResponse>({
           proposal: 1,
-          amount: legStake,
+          amount: roundStake(legStake),
           basis: 'stake',
           contract_type: 'DIGITOVER',
           underlying_symbol: symbol,
@@ -343,7 +345,7 @@ export function useHedgeBot({
         }),
         ws.send<ProposalResponse>({
           proposal: 1,
-          amount: legStake,
+          amount: roundStake(legStake),
           basis: 'stake',
           contract_type: 'DIGITUNDER',
           underlying_symbol: symbol,
@@ -389,9 +391,9 @@ export function useHedgeBot({
       }
 
       const buyResults = await Promise.all([
-        ws.send<BuyResponse>({ buy: overProposal.id, price: String(overProposal.askPrice) })
+        ws.send<BuyResponse>({ buy: overProposal.id, price: String(roundStake(overProposal.askPrice)) })
           .then((response) => ({ response }), (buyError: unknown) => ({ buyError })),
-        ws.send<BuyResponse>({ buy: underProposal.id, price: String(underProposal.askPrice) })
+        ws.send<BuyResponse>({ buy: underProposal.id, price: String(roundStake(underProposal.askPrice)) })
           .then((response) => ({ response }), (buyError: unknown) => ({ buyError })),
       ]);
       if (!isExecutionActive()) return;
