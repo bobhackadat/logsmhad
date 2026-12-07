@@ -1,16 +1,16 @@
 /**
  * hedge-ai-brain.ts
  * ------------------------------------------------------------------
- * Pure-TypeScript adaptive brain for the Deriv "Over 1 + Under 8"
+ * Pure-TypeScript adaptive brain for the Deriv "Over 3 + Under 6"
  * hedge strategy. Zero external packages.
  *
  * Strategy math (single digit D ∈ {0..9}):
- *   - Over 1 contract wins when D ∈ {2..9}
- *   - Under 8 contract wins when D ∈ {0..7}
- *   => Digits 2–7 win BOTH legs  ("Double-Win / Middle Zone")
- *   => Digits 0, 1, 8, 9 win ONE leg ("Edge Hedge" – recovery zone)
+ *   - Over 3 contract wins when D ∈ {4..9}
+ *   - Under 6 contract wins when D ∈ {0..5}
+ *   => Digits 4, 5 win BOTH legs ("Double-Win / Middle Zone")
+ *   => Digits 0–3, 6–9 win ONE leg ("Edge Hedge" – recovery zone)
  *
- * The brain fuses three memory systems to predict P(next digit ∈ 2..7):
+ * The brain fuses three memory systems to predict P(next digit ∈ {4, 5}):
  *   1. A 3D Digit-Transition Tensor (10×10×10) capturing second-order
  *      (pair-history) conditional frequencies.
  *   2. A Variable-Order Markov lookup (orders 1–4) with confidence
@@ -26,17 +26,17 @@
  *   SCANNING      – insufficient data / low agreement → wait
  *
  * Adversary Shield (5 traps → TRAP_SHIELD + shouldTrade = false):
- *   EDGE_Z_SPIKE        – edge-cluster (0,1,8,9) Z-score > 2.0σ
+ *   EDGE_Z_SPIKE        – edge-cluster (0–3,6–9) Z-score > 2.0σ
  *   SINGLE_TICK_FAKEOUT – isolated middle digit right after ≥3 edges
  *   WHIPSAW_CHOP        – Edge-Middle-Edge-Middle alternation in last 6
- *   BOUNDARY_MAGNET     – razor-edge digits 1/8 appear ≥4× in last 10
+ *   BOUNDARY_MAGNET     – boundary digits 3/6 appear ≥4× in last 10
  *   POST_DIP_COOLDOWN   – after a non-double-win cycle: 3-tick cooldown
  *                         plus a +5% stricter confidence bar per strike
  *
  * Self-Learning MLP (12 → 8 → 1):
- *   A tiny fully-connected network refines P(next ∈ 2..7) from 12
+ *   A tiny fully-connected network refines P(next ∈ {4, 5}) from 12
  * normalized features (rolling 10/25/50/100/250 middle-zone ratios,
- *   trailing edge-streak length, edge Z-score, boundary 1/8 count, and
+ *   trailing edge-streak length, edge Z-score, boundary 3/6 count, and
  *   the tensor / Markov / KNN model probabilities). It is trained online
  *   via Counterfactual "What-If" Learning: every time a new tick lands,
  *   the brain replays the prediction it would have made for that digit
@@ -59,25 +59,28 @@ export interface HedgeTick {
 }
 
 export interface HedgeDecision {
-  /** 0–100 composite conviction that the next tick lands in 2–7 */
+  /** 0–100 composite conviction that the next tick lands in 4 or 5 */
   confidence: number;
   regime: HedgeRegime;
   /** Human-readable names of currently-detected trap patterns */
   activeTraps: string[];
   shouldTrade: boolean;
-  /** Fraction (0–1) of buffered ticks that fell in the 2–7 Double-Win zone */
+  /** Fraction (0–1) of buffered ticks that fell in the 4–5 Double-Win zone */
   middleZoneRate: number;
   /** Total number of ticks the brain has ingested */
   ticksTrained: number;
 }
 
-/** Digits where BOTH legs of the Over-1/Under-8 hedge win. */
-export const DOUBLE_WIN_DIGITS: readonly number[] = [2, 3, 4, 5, 6, 7];
+/** Digits where BOTH legs of the Over-3/Under-6 hedge win. */
+export const DOUBLE_WIN_DIGITS: readonly number[] = [4, 5];
 /** Digits where exactly ONE leg wins (recovery / hedge zone). */
-export const EDGE_HEDGE_DIGITS: readonly number[] = [0, 1, 8, 9];
+export const EDGE_HEDGE_DIGITS: readonly number[] = [0, 1, 2, 3, 6, 7, 8, 9];
 
-const isMiddle = (d: number): boolean => d >= 2 && d <= 7;
-const isEdge = (d: number): boolean => d === 0 || d === 1 || d === 8 || d === 9;
+const DOUBLE_WIN_BASE_RATE = DOUBLE_WIN_DIGITS.length / 10;
+const isMiddle = (d: number): boolean => d === 4 || d === 5;
+const isLowEdge = (d: number): boolean => d >= 0 && d <= 3;
+const isHighEdge = (d: number): boolean => d >= 6 && d <= 9;
+const isEdge = (d: number): boolean => isLowEdge(d) || isHighEdge(d);
 
 /** Number of normalized input features fed to the self-learning MLP. */
 export const HEDGE_MLP_FEATURE_COUNT = 12;
@@ -89,9 +92,9 @@ export const HEDGE_MLP_FEATURE_COUNT = 12;
  *
  *   Input  : 12 normalized features describing the recent digit flow
  *            (rolling middle-zone ratios, edge streak, Z-score,
- *             boundary 1/8 count, tensor / Markov / KNN probabilities).
+ *             boundary 3/6 count, tensor / Markov / KNN probabilities).
  *   Hidden : 8 tanh units.
- *   Output : 1 sigmoid unit ≈ P(next digit ∈ 2..7).
+ *   Output : 1 sigmoid unit ≈ P(next digit ∈ {4, 5}).
  *
  * Training uses plain backpropagation with Adam (bias-corrected) and
  * binary cross-entropy loss. Weights are seeded deterministically from
@@ -323,7 +326,7 @@ export class HedgeAIBrain {
   private static readonly CALIBRATION_WINDOW = 50;
   private static readonly MIN_CALIBRATION_SAMPLES = 8;
   private static readonly CALIBRATION_DEGRADATION = 0.12;
-  private static readonly STORAGE_PREFIX = 'hedge-ai-brain.v1.';
+  private static readonly STORAGE_PREFIX = 'over3_under6_hedge-ai-brain.v1.';
 
   // ---- memory --------------------------------------------------------
   private buffer: HedgeTick[] = [];
@@ -487,7 +490,7 @@ export class HedgeAIBrain {
     const pKnn = this.knnMiddleProb();
 
     // Sample-support weights: immature models get shrunk toward the
-    // unconditional middle-zone base rate (60% under uniform digits).
+    // Unconditional 20% double-win base rate under uniform digits.
     const base = this.middleZoneRateRaw();
     const wT = Math.min(1, this.tensorPairContextsSeen() / 40);
     const wM = Math.min(1, pMarkov.samples / 25);
@@ -520,7 +523,7 @@ export class HedgeAIBrain {
 
     // --- self-learning MLP (12 → 8 → 1) --------------------------------
     // Extract the 12 normalized flow features and blend the network's
-    // P(next ∈ 2..7) into the composite confidence. The blend weight
+    // P(next ∈ {4, 5}) into the composite confidence. The blend weight
     // ramps up with training maturity so a cold net can't swing trades.
     const mlpFeatures = this.extractMlpFeatures({
       pTensor: pTensor.prob,
@@ -596,7 +599,7 @@ export class HedgeAIBrain {
 
   /**
    * Debug helper: current 12-feature vector + live MLP probability for
-   * P(next ∈ 2..7). Handy for UI overlays / console inspection.
+   * P(next ∈ {4, 5}). Handy for UI overlays / console inspection.
    */
   getMlpSnapshot(): { features: Float64Array; probability: number } {
     const features = this.extractMlpFeatures({
@@ -909,30 +912,30 @@ export class HedgeAIBrain {
   // Prediction engines
   // ==================================================================
 
-  /** Second-order tensor estimate of P(next ∈ 2..7) using last two digits. */
+  /** Second-order tensor estimate of P(next ∈ {4, 5}) using last two digits. */
   private tensorMiddleProb(): { prob: number } {
     this.ensureFresh();
     const len = this.buffer.length;
-    if (len < 2) return { prob: 0.6 };
+    if (len < 2) return { prob: DOUBLE_WIN_BASE_RATE };
     const d1 = this.buffer[len - 2].digit;
     const d2 = this.buffer[len - 1].digit;
     const ctx = d1 * 10 + d2;
     const total = this.tensorCtxTotals[ctx];
-    if (total <= 0) return { prob: 0.6 };
+    if (total <= 0) return { prob: DOUBLE_WIN_BASE_RATE };
 
     let mid = 0;
     const base = (ctx * 10);
-    for (let d = 2; d <= 7; d++) mid += this.tensor[base + d];
-    // Laplace smoothing toward uniform 60%.
+    for (const d of DOUBLE_WIN_DIGITS) mid += this.tensor[base + d];
+    // Laplace smoothing toward the uniform 20% double-win rate.
     const alpha = 2.5;
-    return { prob: (mid + alpha * 0.6) / (total + alpha) };
+    return { prob: (mid + alpha * DOUBLE_WIN_BASE_RATE) / (total + alpha) };
   }
 
   /** Highest-order-with-support Markov estimate, backoff-weighted. */
   private markovMiddleProb(): { prob: number; samples: number } {
     this.ensureFresh();
     const len = this.buffer.length;
-    if (len < 1) return { prob: 0.6, samples: 0 };
+    if (len < 1) return { prob: DOUBLE_WIN_BASE_RATE, samples: 0 };
 
     let best: { prob: number; samples: number } | null = null;
     let num = 0;
@@ -954,7 +957,7 @@ export class HedgeAIBrain {
       if (total <= 0) continue;
 
       const alpha = 3.0;
-      const prob = (mid + alpha * 0.6) / (total + alpha);
+      const prob = (mid + alpha * DOUBLE_WIN_BASE_RATE) / (total + alpha);
       // Weight grows with both order specificity and sample support.
       const w = (Math.log1p(total) * order) / (1 + 0.05 * order);
       num += w * prob;
@@ -963,7 +966,7 @@ export class HedgeAIBrain {
       if (best === null || total > best.samples) best = { prob, samples: total };
     }
 
-    if (den === 0) return { prob: 0.6, samples: 0 };
+    if (den === 0) return { prob: DOUBLE_WIN_BASE_RATE, samples: 0 };
     return { prob: num / den, samples: best ? best.samples : 0 };
   }
 
@@ -971,11 +974,11 @@ export class HedgeAIBrain {
    * K-Nearest Neighbor sequence matcher: for each query length L ∈ 1..6,
    * find historical positions whose preceding L digits match (or nearly
    * match) the current trailing L digits, collect their successor digits,
-   * keep the top-15 nearest matches overall, and vote P(next ∈ 2..7).
+   * keep the top-15 nearest matches overall, and vote P(next ∈ {4, 5}).
    */
   private knnMiddleProb(): { prob: number; matches: number } {
     const len = this.buffer.length;
-    if (len < 4) return { prob: 0.6, matches: 0 };
+    if (len < 4) return { prob: DOUBLE_WIN_BASE_RATE, matches: 0 };
 
     interface Match {
       dist: number;
@@ -1009,7 +1012,7 @@ export class HedgeAIBrain {
       }
     }
 
-    if (all.length === 0) return { prob: 0.6, matches: 0 };
+    if (all.length === 0) return { prob: DOUBLE_WIN_BASE_RATE, matches: 0 };
 
     // Top-15 nearest (longer-context matches preferred via small bias).
     all.sort((a, b) => a.dist - b.dist);
@@ -1022,10 +1025,10 @@ export class HedgeAIBrain {
       den += w;
       if (isMiddle(m.nextDigit)) num += w;
     }
-    if (den === 0) return { prob: 0.6, matches: 0 };
+    if (den === 0) return { prob: DOUBLE_WIN_BASE_RATE, matches: 0 };
 
     const alpha = 1.5;
-    const prob = (num + alpha * 0.6) / (den + alpha);
+    const prob = (num + alpha * DOUBLE_WIN_BASE_RATE) / (den + alpha);
     return { prob, matches: top.length };
   }
 
@@ -1045,7 +1048,7 @@ export class HedgeAIBrain {
     const last6 = tail(6);
     const last10 = tail(10);
 
-    // Trap 1: EDGE_STREAK — ≥4 consecutive edge digits (0,1,8,9).
+    // Trap 1: EDGE_STREAK — ≥4 consecutive edge digits (0–3,6–9).
     let streak = 0;
     for (let i = len - 1; i >= 0; i--) {
       if (isEdge(this.buffer[i].digit)) streak++;
@@ -1054,13 +1057,13 @@ export class HedgeAIBrain {
     if (streak >= 4) traps.push('EDGE_STREAK');
 
     // Trap 2: ZIGZAG_EDGE — alternating high-edge/low-edge ping-pong,
-    // e.g. 9,0,8,1: four consecutive edges alternating above/below zone.
+    // e.g. 9,0,8,1: four consecutive edges alternating across the zone.
     if (last6.length >= 4) {
       const s = last6.slice(-4);
       const alt =
         s.every(isEdge) &&
-        ((s[0] >= 8 && s[1] <= 1 && s[2] >= 8 && s[3] <= 1) ||
-          (s[0] <= 1 && s[1] >= 8 && s[2] <= 1 && s[3] >= 8));
+        ((isHighEdge(s[0]) && isLowEdge(s[1]) && isHighEdge(s[2]) && isLowEdge(s[3])) ||
+          (isLowEdge(s[0]) && isHighEdge(s[1]) && isLowEdge(s[2]) && isHighEdge(s[3])));
       if (alt) traps.push('ZIGZAG_EDGE');
     }
 
@@ -1083,7 +1086,7 @@ export class HedgeAIBrain {
 
     // ---- Adversary Shield: 5-Trap detection --------------------------
 
-    // Shield Trap 1: EDGE_Z_SPIKE — edge-cluster (0,1,8,9) frequency is
+    // Shield Trap 1: EDGE_Z_SPIKE — edge-cluster (0–3,6–9) frequency is
     // spiking > 2.0σ above its historical standard deviation. We compare
     // the trailing-10 edge count against a rolling mean/σ computed over
     // every aligned 10-tick window in the buffer.
@@ -1092,7 +1095,7 @@ export class HedgeAIBrain {
     }
 
     // Shield Trap 2: SINGLE_TICK_FAKEOUT — an isolated middle digit
-    // (2–7) appearing immediately after ≥3 consecutive edge digits, and
+    // (4 or 5) appearing immediately after ≥3 consecutive edge digits, and
     // followed (or bracketed) by edges again: a one-tick bait into the
     // Double-Win zone before the edge cluster resumes. Scans the last
     // 10 ticks so the signature is still flagged right after it forms.
@@ -1132,9 +1135,9 @@ export class HedgeAIBrain {
       if (chop(last6)) traps.push('WHIPSAW_CHOP');
     }
 
-    // Shield Trap 4: BOUNDARY_MAGNET — heavy hovering on razor-edge
-    // digits 1 and 8 (≥4 occurrences within the last 10 ticks).
-    const razorCount = last10.filter((d) => d === 1 || d === 8).length;
+    // Shield Trap 4: BOUNDARY_MAGNET — hovering on boundary digits 3 and 6
+    // (≥4 occurrences within the last 10 ticks).
+    const razorCount = last10.filter((d) => d === 3 || d === 6).length;
     if (razorCount >= 4) traps.push('BOUNDARY_MAGNET');
 
     return traps;
@@ -1224,12 +1227,12 @@ export class HedgeAIBrain {
     }
 
     // Edge-heavy market: expect reversion back into the middle zone.
-    if (edgeRun >= 2 || mzr < 0.5) {
+    if (edgeRun >= 2 || mzr < DOUBLE_WIN_BASE_RATE) {
       return 'MEAN_REVERSION';
     }
 
     // Middle-flood or strong forward signal with model agreement.
-    if ((blended > base + 0.05 && mzr >= 0.55) || pKnnMatches >= 8) {
+    if ((blended > base + 0.05 && mzr >= DOUBLE_WIN_BASE_RATE) || pKnnMatches >= 8) {
       if (hasTrap('MIDDLE_FLOOD')) return 'MEAN_REVERSION';
       return 'OPTIMAL_FLOW';
     }
@@ -1246,16 +1249,16 @@ export class HedgeAIBrain {
   /**
    * Extract the 12 normalized features describing the trailing digit
    * flow. Feature vector layout (all values clamped to [-4, 4] by the
-   * network itself; ratios are centered around 0 via (rate − 0.6) · 2.5
-   * so a uniform-digit baseline maps to ~0):
+   * network itself; ratios are centered around 0 via (rate − 0.2) · 2.5
+   * so the uniform-digit double-win baseline maps to ~0):
    *
    *   [0..4]  middle-zone rates over rolling windows 10/25/50/100/250
    *   [5]     trailing edge-streak length, scaled /4
    *   [6]     edge-cluster Z-score (trailing-10 vs all 10-windows)/2
-   *   [7]     boundary digits (1/8) count in last 10, centered at 2, /2
-   *   [8]     tensor model P(next ∈ 2..7), centered at 0.6, ×2.5
-   *   [9]     Markov model P(next ∈ 2..7), centered at 0.6, ×2.5
-   *   [10]    KNN model P(next ∈ 2..7), centered at 0.6, ×2.5
+   *   [7]     boundary digits (3/6) count in last 10, centered at 2, /2
+   *   [8]     tensor model P(next ∈ {4, 5}), centered at 0.2, ×2.5
+   *   [9]     Markov model P(next ∈ {4, 5}), centered at 0.2, ×2.5
+   *   [10]    KNN model P(next ∈ {4, 5}), centered at 0.2, ×2.5
    *   [11]    short-vs-long momentum (mz10 − mz100), ×3
    *
    * `digits` supplies the trailing context (oldest → newest); when it
@@ -1293,7 +1296,7 @@ export class HedgeAIBrain {
     const len = seq !== null ? seq.length : this.buffer.length;
 
     const middleRate = (window: number): number => {
-      if (len === 0) return 0.6;
+      if (len === 0) return DOUBLE_WIN_BASE_RATE;
       const w = Math.min(window, len);
       let mid = 0;
       for (let i = len - w; i < len; i++) if (isMiddle(at(i))) mid++;
@@ -1306,11 +1309,11 @@ export class HedgeAIBrain {
     const mz100 = middleRate(100);
     const mz250 = middleRate(250);
 
-    f[0] = (mz10 - 0.6) * 2.5;
-    f[1] = (mz25 - 0.6) * 2.5;
-    f[2] = (mz50 - 0.6) * 2.5;
-    f[3] = (mz100 - 0.6) * 2.5;
-    f[4] = (mz250 - 0.6) * 2.5;
+    f[0] = (mz10 - DOUBLE_WIN_BASE_RATE) * 2.5;
+    f[1] = (mz25 - DOUBLE_WIN_BASE_RATE) * 2.5;
+    f[2] = (mz50 - DOUBLE_WIN_BASE_RATE) * 2.5;
+    f[3] = (mz100 - DOUBLE_WIN_BASE_RATE) * 2.5;
+    f[4] = (mz250 - DOUBLE_WIN_BASE_RATE) * 2.5;
 
     // Trailing edge streak (capped at 10 for normalization).
     let streak = 0;
@@ -1324,19 +1327,19 @@ export class HedgeAIBrain {
     // reuse full-buffer statistics when available, else 0).
     f[6] = this.edgeZScore(len, at) / 2;
 
-    // Boundary razor digits (1/8) in the last 10, centered on 2.
+    // Boundary digits (3/6) in the last 10, centered on 2.
     let razor = 0;
     const rw = Math.min(10, len);
     for (let i = len - rw; i < len; i++) {
       const d = at(i);
-      if (d === 1 || d === 8) razor++;
+      if (d === 3 || d === 6) razor++;
     }
     f[7] = (razor - 2) / 2;
 
-    // Model probabilities, centered on the uniform 0.6 base rate.
-    f[8] = (models.pTensor - 0.6) * 2.5;
-    f[9] = (models.pMarkov - 0.6) * 2.5;
-    f[10] = (models.pKnn - 0.6) * 2.5;
+    // Model probabilities, centered on the uniform 0.2 base rate.
+    f[8] = (models.pTensor - DOUBLE_WIN_BASE_RATE) * 2.5;
+    f[9] = (models.pMarkov - DOUBLE_WIN_BASE_RATE) * 2.5;
+    f[10] = (models.pKnn - DOUBLE_WIN_BASE_RATE) * 2.5;
 
     // Short-vs-long middle-zone momentum.
     f[11] = (mz10 - mz100) * 3;
@@ -1399,23 +1402,23 @@ export class HedgeAIBrain {
   /** Tensor second-order estimate evaluated for an explicit context tail. */
   private tensorMiddleProbFor(digits: number[]): number {
     const len = digits.length;
-    if (len < 2) return 0.6;
+    if (len < 2) return DOUBLE_WIN_BASE_RATE;
     const d1 = digits[len - 2];
     const d2 = digits[len - 1];
     const ctx = d1 * 10 + d2;
     const total = this.tensorCtxTotals[ctx];
-    if (total <= 0) return 0.6;
+    if (total <= 0) return DOUBLE_WIN_BASE_RATE;
     let mid = 0;
     const base = ctx * 10;
-    for (let d = 2; d <= 7; d++) mid += this.tensor[base + d];
+    for (const d of DOUBLE_WIN_DIGITS) mid += this.tensor[base + d];
     const alpha = 2.5;
-    return (mid + alpha * 0.6) / (total + alpha);
+    return (mid + alpha * DOUBLE_WIN_BASE_RATE) / (total + alpha);
   }
 
   /** Variable-order Markov estimate evaluated for an explicit context tail. */
   private markovMiddleProbFor(digits: number[]): number {
     const len = digits.length;
-    if (len < 1) return 0.6;
+    if (len < 1) return DOUBLE_WIN_BASE_RATE;
     let num = 0;
     let den = 0;
     for (let order = 1; order <= HedgeAIBrain.MARKOV_MAX_ORDER; order++) {
@@ -1432,12 +1435,12 @@ export class HedgeAIBrain {
       }
       if (total <= 0) continue;
       const alpha = 3.0;
-      const prob = (mid + alpha * 0.6) / (total + alpha);
+      const prob = (mid + alpha * DOUBLE_WIN_BASE_RATE) / (total + alpha);
       const w = (Math.log1p(total) * order) / (1 + 0.05 * order);
       num += w * prob;
       den += w;
     }
-    if (den === 0) return 0.6;
+    if (den === 0) return DOUBLE_WIN_BASE_RATE;
     return num / den;
   }
 
@@ -1483,7 +1486,7 @@ export class HedgeAIBrain {
   /** Successor-vote proxy for KNN restricted to a scanned prefix. */
   private bootstrapKnnProxy(ctx: number[], upto: number): number {
     const L = ctx.length;
-    if (L === 0 || upto <= L) return 0.6;
+    if (L === 0 || upto <= L) return DOUBLE_WIN_BASE_RATE;
     let num = 0;
     let den = 0;
     let matches = 0;
@@ -1502,9 +1505,9 @@ export class HedgeAIBrain {
         if (matches >= HedgeAIBrain.KNN_K) break;
       }
     }
-    if (den === 0) return 0.6;
+    if (den === 0) return DOUBLE_WIN_BASE_RATE;
     const alpha = 1.5;
-    return (num + alpha * 0.6) / (den + alpha);
+    return (num + alpha * DOUBLE_WIN_BASE_RATE) / (den + alpha);
   }
 
   /**
@@ -1520,7 +1523,7 @@ export class HedgeAIBrain {
     const f = new Float64Array(HedgeMLP.N_INPUT);
     const middleRate = (window: number): number => {
       const w = Math.min(window, upto);
-      if (w <= 0) return 0.6;
+      if (w <= 0) return DOUBLE_WIN_BASE_RATE;
       let mid = 0;
       for (let i = upto - w; i < upto; i++) if (isMiddle(this.buffer[i].digit)) mid++;
       return mid / w;
@@ -1532,11 +1535,11 @@ export class HedgeAIBrain {
     const mz100 = middleRate(100);
     const mz250 = middleRate(250);
 
-    f[0] = (mz10 - 0.6) * 2.5;
-    f[1] = (mz25 - 0.6) * 2.5;
-    f[2] = (mz50 - 0.6) * 2.5;
-    f[3] = (mz100 - 0.6) * 2.5;
-    f[4] = (mz250 - 0.6) * 2.5;
+    f[0] = (mz10 - DOUBLE_WIN_BASE_RATE) * 2.5;
+    f[1] = (mz25 - DOUBLE_WIN_BASE_RATE) * 2.5;
+    f[2] = (mz50 - DOUBLE_WIN_BASE_RATE) * 2.5;
+    f[3] = (mz100 - DOUBLE_WIN_BASE_RATE) * 2.5;
+    f[4] = (mz250 - DOUBLE_WIN_BASE_RATE) * 2.5;
 
     let streak = 0;
     for (let i = upto - 1; i >= 0 && streak <= 10; i--) {
@@ -1551,13 +1554,13 @@ export class HedgeAIBrain {
     const rw = Math.min(10, upto);
     for (let i = upto - rw; i < upto; i++) {
       const d = this.buffer[i].digit;
-      if (d === 1 || d === 8) razor++;
+      if (d === 3 || d === 6) razor++;
     }
     f[7] = (razor - 2) / 2;
 
-    f[8] = (models.pTensor - 0.6) * 2.5;
-    f[9] = (models.pMarkov - 0.6) * 2.5;
-    f[10] = (models.pKnn - 0.6) * 2.5;
+    f[8] = (models.pTensor - DOUBLE_WIN_BASE_RATE) * 2.5;
+    f[9] = (models.pMarkov - DOUBLE_WIN_BASE_RATE) * 2.5;
+    f[10] = (models.pKnn - DOUBLE_WIN_BASE_RATE) * 2.5;
     f[11] = (mz10 - mz100) * 3;
 
     void tail;
@@ -1593,13 +1596,13 @@ export function resetBrainMemory(symbol?: string): void {
     try {
       if (symbol) {
         window.localStorage.removeItem(
-          `hedge-ai-brain.v1.${encodeURIComponent(symbol)}`,
+          `over3_under6_hedge-ai-brain.v1.${encodeURIComponent(symbol)}`,
         );
       } else {
         const keys: string[] = [];
         for (let i = 0; i < window.localStorage.length; i++) {
           const key = window.localStorage.key(i);
-          if (key?.indexOf('hedge-ai-brain.v1.') === 0) keys.push(key);
+          if (key?.indexOf('over3_under6_hedge-ai-brain.v1.') === 0) keys.push(key);
         }
         for (const key of keys) window.localStorage.removeItem(key);
       }

@@ -112,13 +112,13 @@ export function HedgeBotPanel({
       : !isConnected || !symbol
         ? 'Waiting for a connected market...'
         : bot.isRunning && bot.shouldTrade
-          ? 'Executing Over 1 + Under 8 Hedge...'
+          ? 'Executing Over 3 + Under 6 Hedge...'
           : `Scanning for >= ${confidenceThreshold}% Sniper Entry...`;
   const shieldTraps = bot.activeTraps.filter((trap) => SHIELD_TRAPS.includes(trap));
 
   return (
     <section
-      aria-label="Over 1 + Under 8 AI Hedge Bot"
+      aria-label="Over 3 + Under 6 AI Hedge Bot"
       className="overflow-hidden rounded-xl border border-white/[0.07] bg-[#161922] text-white shadow-sm"
     >
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-3 py-3 sm:px-4">
@@ -127,7 +127,7 @@ export function HedgeBotPanel({
             <Brain className="h-4 w-4" />
           </span>
           <div className="min-w-0">
-            <h2 className="text-xs font-semibold tracking-wide">OVER 1 + UNDER 8 AI HEDGE BOT</h2>
+            <h2 className="text-xs font-semibold tracking-wide">OVER 3 + UNDER 6 AI HEDGE BOT</h2>
             <p className="text-[10px] text-slate-500">{symbol ?? 'No market selected'}</p>
           </div>
         </div>
@@ -208,7 +208,7 @@ export function HedgeBotPanel({
             </span>
           </div>
           <div className="rounded-lg border border-white/[0.06] bg-[#10131a] p-2.5">
-            <span className="mb-1 block text-[10px] uppercase tracking-wide text-slate-500">2–7 Double-Win Zone</span>
+            <span className="mb-1 block text-[10px] uppercase tracking-wide text-slate-500">4–5 Double-Win Zone</span>
             <span className="text-sm font-bold tabular-nums text-white">
               {Math.round(bot.middleZoneRate * 100)}%
             </span>

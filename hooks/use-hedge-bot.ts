@@ -340,7 +340,7 @@ export function useHedgeBot({
           underlying_symbol: symbol,
           duration: settings.duration,
           duration_unit: 't',
-          barrier: 1,
+          barrier: 3,
           currency: settings.currency,
         }),
         ws.send<ProposalResponse>({
@@ -351,7 +351,7 @@ export function useHedgeBot({
           underlying_symbol: symbol,
           duration: settings.duration,
           duration_unit: 't',
-          barrier: 8,
+          barrier: 6,
           currency: settings.currency,
         }),
       ]);
