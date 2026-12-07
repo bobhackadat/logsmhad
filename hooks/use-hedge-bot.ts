@@ -94,27 +94,22 @@ function toApiErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Hedge cycle failed';
 }
 
-function isTerminalContract(contract: OpenPosition | undefined): contract is OpenPosition {
-  return !!contract && (
-    !!contract.is_sold ||
-    contract.status === 'won' ||
-    contract.status === 'lost'
-  );
+type HedgeSettlement = OpenPosition & {
+  exit_tick_display_value?: string;
+  exit_tick?: number | string;
+};
+
+function isTerminalContract(contract: unknown): contract is HedgeSettlement {
+  if (!contract || typeof contract !== 'object') return false;
+  const candidate = contract as Record<string, unknown>;
+  return candidate.is_sold === 1 ||
+    candidate.status === 'won' ||
+    candidate.status === 'lost';
 }
 
-function settledProfit(contract: OpenPosition): number {
-  const reported = contract.profit == null ? Number.NaN : Number(contract.profit);
-  if (Number.isFinite(reported)) return reported;
-
-  const buyPrice = Number(contract.buy_price);
-  if (!Number.isFinite(buyPrice)) return 0;
-  if (contract.status === 'won') {
-    const sellPrice = Number(contract.sell_price);
-    const payout = Number(contract.payout);
-    const proceeds = Number.isFinite(sellPrice) && sellPrice > 0 ? sellPrice : payout;
-    return Number.isFinite(proceeds) ? proceeds - buyPrice : -Math.abs(buyPrice);
-  }
-  return -Math.abs(buyPrice);
+function settledProfit(contract: HedgeSettlement): number {
+  const profit = Number(contract.profit ?? 0);
+  return Number.isFinite(profit) ? profit : 0;
 }
 
 export function useHedgeBot({
@@ -180,6 +175,7 @@ export function useHedgeBot({
 
   const isRunningRef = useRef(false);
   const cycleBusyRef = useRef(false);
+  const executionIdRef = useRef(0);
   const cycleNumberRef = useRef(0);
   const netProfitRef = useRef(0);
   const recoveryStepRef = useRef(0);
@@ -216,36 +212,79 @@ export function useHedgeBot({
   const waitForSettlement = useCallback(async (
     socket: DerivWS,
     contractId: number,
-  ): Promise<OpenPosition> => {
-    let subscription: { unsubscribe: () => Promise<void> } | null = null;
-    let timeout: ReturnType<typeof setTimeout> | null = null;
-    let resolveSettlement: (contract: OpenPosition) => void = () => undefined;
-    let rejectSettlement: (error: Error) => void = () => undefined;
+    initialContract: unknown,
+    fallbackDelay: number,
+  ): Promise<HedgeSettlement> => {
+    if (
+      isTerminalContract(initialContract) &&
+      initialContract.contract_id === contractId
+    ) return initialContract;
 
-    const settled = new Promise<OpenPosition>((resolve, reject) => {
-      resolveSettlement = resolve;
-      rejectSettlement = reject;
-    });
+    return new Promise((resolve, reject) => {
+      let subscription: { unsubscribe: () => Promise<void> } | null = null;
+      let monitorError: unknown;
+      let finished = false;
+      let timeout: ReturnType<typeof setTimeout>;
+      let fallback: ReturnType<typeof setTimeout>;
 
-    try {
-      subscription = await socket.subscribe(
-        { proposal_open_contract: 1, contract_id: contractId },
+      const cleanup = () => {
+        clearTimeout(timeout);
+        clearTimeout(fallback);
+        if (subscription) void subscription.unsubscribe().catch(() => undefined);
+      };
+      const finish = (contract: HedgeSettlement) => {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        resolve(contract);
+      };
+
+      timeout = setTimeout(() => {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        const detail = monitorError ? `: ${toApiErrorMessage(monitorError)}` : '';
+        reject(new Error(`Contract ${contractId} did not settle within 12 seconds${detail}`));
+      }, 12_000);
+      fallback = setTimeout(() => {
+        void socket.send<{ proposal_open_contract?: unknown }>({
+          proposal_open_contract: 1,
+          contract_id: contractId,
+        }).then((response) => {
+          const contract = response.proposal_open_contract;
+          if (
+            contract &&
+            typeof contract === 'object' &&
+            (contract as Record<string, unknown>).contract_id === contractId &&
+            isTerminalContract(contract)
+          ) {
+            finish(contract);
+          }
+        }).catch((pollError: unknown) => {
+          monitorError = pollError;
+        });
+      }, fallbackDelay);
+
+      socket.subscribe(
+        { proposal_open_contract: 1, contract_id: contractId, subscribe: 1 },
         (data) => {
-          const contract = data.proposal_open_contract as OpenPosition | undefined;
-          if (contract?.contract_id === contractId && isTerminalContract(contract)) {
-            resolveSettlement(contract);
+          const contract = data.proposal_open_contract;
+          if (
+            contract &&
+            typeof contract === 'object' &&
+            (contract as Record<string, unknown>).contract_id === contractId &&
+            isTerminalContract(contract)
+          ) {
+            finish(contract);
           }
         },
-      );
-      timeout = setTimeout(
-        () => rejectSettlement(new Error(`Contract ${contractId} did not settle in time`)),
-        120_000,
-      );
-      return await settled;
-    } finally {
-      if (timeout) clearTimeout(timeout);
-      if (subscription) await subscription.unsubscribe();
-    }
+      ).then((createdSubscription) => {
+        subscription = createdSubscription;
+        if (finished) void subscription.unsubscribe(        ).catch((subscriptionError: unknown) => {
+          monitorError = subscriptionError;
+        });
+      }).catch(() => undefined);
+    });
   }, []);
 
   const executeCycle = useCallback(async (tickDecision: HedgeDecision, tick: Tick) => {
@@ -257,9 +296,6 @@ export function useHedgeBot({
       tickDecision.confidence < settings.confidenceThreshold
     ) return;
 
-    cycleBusyRef.current = true;
-    setError(null);
-    setLastSkipReason(null);
     const configuredMaxSteps = Number.isFinite(settings.maxRecoverySteps)
       ? Math.floor(settings.maxRecoverySteps)
       : 3;
@@ -269,18 +305,27 @@ export function useHedgeBot({
       : settings.baseStake;
     if (!Number.isFinite(liveBaseStake) || liveBaseStake <= 0) {
       setLastSkipReason('A positive base stake or live balance is required.');
-      cycleBusyRef.current = false;
       return;
     }
     if (settings.autoCompound && (!Number.isFinite(settings.balance) || (settings.balance ?? 0) <= 0)) {
       setLastSkipReason('Auto-compound is waiting for a valid live account balance.');
-      cycleBusyRef.current = false;
       return;
     }
 
     const remainingRecoverySteps = Math.max(1, maxSteps - recoveryStepRef.current);
     const cycleStake = liveBaseStake + recoveryTargetRef.current / remainingRecoverySteps;
     const legStake = cycleStake / 2;
+    cycleBusyRef.current = true;
+    setError(null);
+    setLastSkipReason(null);
+    const executionId = ++executionIdRef.current;
+    const isExecutionActive = () => executionIdRef.current === executionId;
+    const safetyTimeout = setTimeout(() => {
+      if (!isExecutionActive()) return;
+      executionIdRef.current += 1;
+      cycleBusyRef.current = false;
+      if (mountedRef.current) setError('Hedge cycle exceeded the 12-second safety timeout.');
+    }, 12_000);
 
     try {
       const proposalStarted = Date.now();
@@ -308,6 +353,7 @@ export function useHedgeBot({
           currency: settings.currency,
         }),
       ]);
+      if (!isExecutionActive()) return;
       const proposalLatency = Date.now() - proposalStarted;
       setLatencyMs(proposalLatency);
       if (proposalLatency > settings.maxLatencyMs) {
@@ -336,16 +382,9 @@ export function useHedgeBot({
         throw new Error('Deriv returned incomplete hedge proposal data.');
       }
 
-      const totalCost = overProposal.askPrice + underProposal.askPrice;
-      const doubleWinNet = overProposal.payout + underProposal.payout - totalCost;
-      const edgeNet = (overProposal.payout + underProposal.payout) / 2 - totalCost;
-      const middleProbability = Math.max(0, Math.min(1, tickDecision.confidence / 100));
-      const recoveryInstallment = recoveryTargetRef.current / remainingRecoverySteps;
-      const recoveryEv = middleProbability * doubleWinNet
-        + (1 - middleProbability) * edgeNet
-        - recoveryInstallment;
-      if (recoveryEv <= 0) {
-        setLastSkipReason('Entry skipped: combined proposal payout has negative recovery EV.');
+      const minimumPayout = legStake * 1.12;
+      if (overProposal.payout < minimumPayout || underProposal.payout < minimumPayout) {
+        setLastSkipReason('Entry skipped: a hedge leg payout is below 1.12x its stake.');
         return;
       }
 
@@ -355,6 +394,7 @@ export function useHedgeBot({
         ws.send<BuyResponse>({ buy: underProposal.id, price: String(underProposal.askPrice) })
           .then((response) => ({ response }), (buyError: unknown) => ({ buyError })),
       ]);
+      if (!isExecutionActive()) return;
       const bought = buyResults
         .map((result) => 'response' in result && result.response.buy
           ? result.response.buy
@@ -363,8 +403,14 @@ export function useHedgeBot({
       if (purchased.length !== 2) {
         if (purchased.length > 0) {
           const partialSettlements = await Promise.all(
-            purchased.map((contract) => waitForSettlement(ws, contract.contract_id)),
+            purchased.map((contract) => waitForSettlement(
+              ws,
+              contract.contract_id,
+              contract,
+              settings.duration * 1500 + 1500,
+            )),
           );
+          if (!isExecutionActive()) return;
           for (const settlement of partialSettlements) recordContract(settlement);
         }
         const failed = buyResults.find((result) => 'buyError' in result);
@@ -374,9 +420,20 @@ export function useHedgeBot({
       }
 
       const [overSettlement, underSettlement] = await Promise.all([
-        waitForSettlement(ws, purchased[0].contract_id),
-        waitForSettlement(ws, purchased[1].contract_id),
+        waitForSettlement(
+          ws,
+          purchased[0].contract_id,
+          purchased[0],
+          settings.duration * 1500 + 1500,
+        ),
+        waitForSettlement(
+          ws,
+          purchased[1].contract_id,
+          purchased[1],
+          settings.duration * 1500 + 1500,
+        ),
       ]);
+      if (!isExecutionActive()) return;
       recordContract(overSettlement);
       recordContract(underSettlement);
 
@@ -400,10 +457,19 @@ export function useHedgeBot({
       setRecoveryTarget(recoveryTargetRef.current);
 
       cycleNumberRef.current += 1;
-      const exitQuote = Number(overSettlement.exit_spot)
-        || Number(underSettlement.exit_spot)
-        || Number(overSettlement.tick_stream?.[overSettlement.tick_stream.length - 1]?.tick)
-        || tick.quote;
+      const exitQuote = [
+        overSettlement.exit_tick_display_value,
+        overSettlement.exit_tick,
+        underSettlement.exit_tick_display_value,
+        underSettlement.exit_tick,
+        overSettlement.exit_spot,
+        underSettlement.exit_spot,
+        overSettlement.tick_stream?.[overSettlement.tick_stream.length - 1]?.tick,
+        underSettlement.tick_stream?.[underSettlement.tick_stream.length - 1]?.tick,
+      ]
+        .filter((value) => value !== undefined && value !== null && value !== '')
+        .map(Number)
+        .find(Number.isFinite) ?? tick.quote;
       const cycleLog: HedgeCycleLog = {
         id: `${purchased[0].contract_id}-${purchased[1].contract_id}`,
         cycleNumber: cycleNumberRef.current,
@@ -423,9 +489,10 @@ export function useHedgeBot({
         stopBot(`Stop loss reached: ${netProfitRef.current.toFixed(2)} ${settings.currency}.`);
       }
     } catch (cycleError) {
-      if (mountedRef.current) setError(toApiErrorMessage(cycleError));
+      if (mountedRef.current && isExecutionActive()) setError(toApiErrorMessage(cycleError));
     } finally {
-      cycleBusyRef.current = false;
+      clearTimeout(safetyTimeout);
+      if (isExecutionActive()) cycleBusyRef.current = false;
     }
   }, [isConnected, recordContract, stopBot, symbol, waitForSettlement, ws]);
 
