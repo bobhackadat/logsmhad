@@ -21,9 +21,11 @@ import { TradeTypeChips } from '@/components/custom/trade-type-chips';
 import { SessionPerformancePanel } from './session-performance-panel';
 import { SymbolSelector } from '@/components/custom/symbol-selector';
 import { ThemeToggle } from '@/components/custom/theme-toggle';
+import { HedgeBotPanel } from './hedge-bot-panel';
 import type { OpenPosition } from '@/hooks/use-open-positions';
 import type {
   AuthState,
+  DerivWS,
   DerivAccount,
   ActiveSymbol,
   Tick,
@@ -73,6 +75,7 @@ export interface DigitsViewProps {
   onSignUp: () => Promise<void>;
   onLogout: () => void;
   onSwitchAccount: (accountId: string) => Promise<void>;
+  ws: DerivWS | null;
 
   // Connection / loading
   isConnected: boolean;
@@ -146,6 +149,7 @@ export function DigitsView({
   onSignUp,
   onLogout,
   onSwitchAccount,
+  ws,
   isConnected,
   isLoading,
   error,
@@ -209,6 +213,18 @@ export function DigitsView({
   const { localize, locale } = useAppTranslations();
   const digitTradeTypeOptions = getDigitTradeTypeOptions(localize);
   const [showLoginPrompt, setShowLoginPrompt] = useState(false);
+  const hedgeBotPanel = tradeType === 'over-under' ? (
+    <HedgeBotPanel
+      ws={ws}
+      isConnected={isConnected}
+      canTrade={!editMode && authState === 'authenticated'}
+      symbol={activeSymbol?.underlying_symbol ?? null}
+      duration={duration}
+      balance={activeAccount ? Number(activeAccount.balance) : null}
+      currency={activeAccount?.currency ?? 'USD'}
+      pipSize={pipSize}
+    />
+  ) : null;
 
   // Book every real settled contract (is_sold / status won|lost) into the
   // unified session stats shared by Matches/Differs, Over/Under and Even/Odd.
@@ -375,7 +391,12 @@ export function DigitsView({
             <div className="mx-auto flex w-full max-w-md flex-col gap-3 px-3 py-3">
               {/* Session stats are shared by every digit trade mode, so the
                   panel sits above the configurable blocks in all three. */}
-              {!isLoading && <SessionPerformancePanel />}
+              {!isLoading && (
+                <>
+                  {hedgeBotPanel}
+                  <SessionPerformancePanel />
+                </>
+              )}
               {isLoading ? <Skeleton className="h-[420px] w-full rounded-xl" /> : renderConfigurable()}
             </div>
           </div>
@@ -414,6 +435,7 @@ export function DigitsView({
               </>
             ) : (
               <>
+                {hedgeBotPanel}
                 <SessionPerformancePanel className="mb-4" />
                 <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_440px]">
                   <Card data-testid="market-column">
@@ -455,6 +477,7 @@ export function DigitsView({
               />
 
               {/* Shared session stats — visible in all three digit modes. */}
+              {hedgeBotPanel}
               <SessionPerformancePanel className="shrink-0" />
 
               <Card className="shrink-0 border shadow-sm mb-12">
@@ -536,6 +559,7 @@ export function DigitsView({
           ) : (
             <>
               {/* Shared session stats — visible in all three digit modes. */}
+              {hedgeBotPanel}
               <SessionPerformancePanel className="mb-4" />
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_440px]">
                 <Card data-testid="market-column">

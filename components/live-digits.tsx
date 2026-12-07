@@ -57,6 +57,7 @@ export function LiveDigits({
       onSignUp={signUp}
       onLogout={logout}
       onSwitchAccount={switchAccount}
+      ws={ws}
       logoSrc={logoSrc}
       appName={appName}
       showAppName={showAppName}
