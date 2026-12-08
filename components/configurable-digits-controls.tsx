@@ -48,6 +48,8 @@ import { cn } from '@/lib/utils';
 import type { ActiveSymbol, Tick, ProposalInfo, DurationLimits } from '@deriv/core';
 import { CurrentTickDisplay } from './current-tick-display';
 import { DigitStatsBar } from './digit-stats-bar';
+import { EvenOddBotPanel } from './even-odd-bot-panel';
+import type { EvenOddBotControls } from './even-odd-bot-panel';
 import type { ContractMode, TradeType, DigitStats } from '../lib/types';
 import type { ControlKey, DigitsAppConfig, StyleVariant } from '../lib/app-config';
 
@@ -132,6 +134,7 @@ export interface ConfigurableBuyButtonProps {
   proposal: ProposalInfo | null;
   onBuy: () => void;
   isBuying: boolean;
+  evenOddBot?: EvenOddBotControls;
 }
 
 export function ConfigurableBuyButton({
@@ -140,23 +143,33 @@ export function ConfigurableBuyButton({
   proposal,
   onBuy,
   isBuying,
+  evenOddBot,
 }: ConfigurableBuyButtonProps) {
   const { localize, locale } = useAppTranslations();
 
-  const disabled = !isConnected || !proposal || isBuying;
-  const label = isBuying
+  const disabled = evenOddBot
+    ? !evenOddBot.isRunning && !evenOddBot.canStart
+    : !isConnected || !proposal || isBuying;
+  const label = evenOddBot?.isRunning
+    ? localize('STOP ATM BOT (Step {{step}}/{{max}})', {
+        step: Math.min(evenOddBot.martingaleStep + 1, evenOddBot.maxMartingaleSteps + 1),
+        max: evenOddBot.maxMartingaleSteps + 1,
+      })
+    : isBuying
     ? localize('Purchasing...')
     : proposal
       ? localize('ATM @ {{price}} USD', { price: formatAmount(proposal.askPrice, locale) })
       : localize('ATM Contract');
+  const onClick = evenOddBot ? evenOddBot.onToggle : onBuy;
+  const activeClass = evenOddBot?.isRunning ? 'animate-pulse' : '';
 
   const variants: Record<StyleVariant, () => React.ReactNode> = {
     // a — pill (current)
     a: () => (
       <Button
-        className="h-10 w-full rounded-full px-6 sm:h-11 sm:px-8"
+        className={`h-10 w-full rounded-full px-6 sm:h-11 sm:px-8 ${activeClass}`}
         disabled={disabled}
-        onClick={onBuy}
+        onClick={onClick}
       >
         {label}
       </Button>
@@ -164,9 +177,9 @@ export function ConfigurableBuyButton({
     // Block — squared, bold.
     b: () => (
       <Button
-        className="h-14 w-full rounded-md bg-primary text-base font-bold text-primary-foreground hover:bg-primary/90"
+        className={`h-14 w-full rounded-md bg-primary text-base font-bold text-primary-foreground hover:bg-primary/90 ${activeClass}`}
         disabled={disabled}
-        onClick={onBuy}
+        onClick={onClick}
       >
         {label}
       </Button>
@@ -174,9 +187,9 @@ export function ConfigurableBuyButton({
     // Gradient background.
     c: () => (
       <Button
-        className="h-14 w-full rounded-xl bg-gradient-to-r from-primary to-primary/70 font-semibold text-primary-foreground shadow-lg shadow-primary/20 hover:opacity-90"
+        className={`h-14 w-full rounded-xl bg-gradient-to-r from-primary to-primary/70 font-semibold text-primary-foreground shadow-lg shadow-primary/20 hover:opacity-90 ${activeClass}`}
         disabled={disabled}
-        onClick={onBuy}
+        onClick={onClick}
       >
         {label}
       </Button>
@@ -213,6 +226,7 @@ export interface ConfigurableDigitsControlsProps {
   isProposalLoading: boolean;
   onBuy: () => void;
   isBuying: boolean;
+  evenOddBot?: EvenOddBotControls;
   isConnected: boolean;
   isAuthenticated?: boolean;
 
@@ -271,6 +285,7 @@ export function ConfigurableDigitsControls(props: ConfigurableDigitsControlsProp
     isProposalLoading,
     onBuy,
     isBuying,
+    evenOddBot,
     isConnected,
     isAuthenticated,
     editMode,
@@ -875,13 +890,24 @@ export function ConfigurableDigitsControls(props: ConfigurableDigitsControlsProp
   // renderer that returns null.
   const renderBuy = () =>
     pinBuy ? null : (
-      <ConfigurableBuyButton
-        variant={config.styles.buy}
-        isConnected={isConnected}
-        proposal={proposal}
-        onBuy={onBuy}
-        isBuying={isBuying}
-      />
+      <>
+        <ConfigurableBuyButton
+          variant={config.styles.buy}
+          isConnected={isConnected}
+          proposal={proposal}
+          onBuy={onBuy}
+          isBuying={isBuying}
+          evenOddBot={tradeType === 'even-odd' ? evenOddBot : undefined}
+        />
+        {tradeType === 'even-odd' && evenOddBot && (
+          <EvenOddBotPanel
+            martingaleMultiplier={evenOddBot.martingaleMultiplier}
+            setMartingaleMultiplier={evenOddBot.setMartingaleMultiplier}
+            maxMartingaleSteps={evenOddBot.maxMartingaleSteps}
+            setMaxMartingaleSteps={evenOddBot.setMaxMartingaleSteps}
+          />
+        )}
+      </>
     );
 
   const renderers: Record<ControlKey, () => React.ReactNode> = {
@@ -998,12 +1024,25 @@ export function ConfigurableDigitsControls(props: ConfigurableDigitsControlsProp
         if (content === null) return null;
         return <div key={key}>{content}</div>;
       })}
-      {isAuthenticated && showPositionsLink && (
-        <Button asChild variant="ghost" className="w-full text-sm text-muted-foreground hover:text-foreground">
-          <Link href="/reports">
-            <Localize i18n_default_text="View your positions →" />
-          </Link>
-        </Button>
+      {((isAuthenticated && showPositionsLink) || (tradeType === 'even-odd' && evenOddBot)) && (
+        <div className="flex items-center justify-center gap-3 text-sm">
+          {isAuthenticated && showPositionsLink && (
+            <Button asChild variant="ghost" className="h-auto px-2 py-1 text-sm text-muted-foreground hover:text-foreground">
+              <Link href="/reports">
+                <Localize i18n_default_text="View your positions →" />
+              </Link>
+            </Button>
+          )}
+          {tradeType === 'even-odd' && evenOddBot && (
+            <button
+              type="button"
+              onClick={evenOddBot.onResetBrain}
+              className="text-xs text-muted-foreground/70 underline-offset-4 hover:text-muted-foreground hover:underline"
+            >
+              <Localize i18n_default_text="Reset Brain" />
+            </button>
+          )}
+        </div>
       )}
     </div>
   );

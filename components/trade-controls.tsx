@@ -11,6 +11,8 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { useAppTranslations } from '@/components/custom/i18n-provider';
 import { formatAmount } from '@/lib/locale-format';
+import { EvenOddBotPanel } from './even-odd-bot-panel';
+import type { EvenOddBotControls } from './even-odd-bot-panel';
 import type {
   ContractMode,
   TradeType,
@@ -38,6 +40,7 @@ interface TradeControlsProps {
   buyError: string | null;
   onClearBuyResult: () => void;
   isAuthenticated?: boolean;
+  evenOddBot?: EvenOddBotControls;
   /**
    * Pins the Buy button above the footer (fixed) instead of inline. Driven by
    * the same useIsMobile state that picks the view's layout branch — a CSS
@@ -109,6 +112,7 @@ export function TradeControls({
   buyError,
   onClearBuyResult,
   isAuthenticated,
+  evenOddBot,
   isMobile,
 }: TradeControlsProps) {
   const { localize, locale } = useAppTranslations();
@@ -240,11 +244,18 @@ export function TradeControls({
         }
       >
         <Button
-          className="w-full h-10 rounded-full px-6 sm:h-11 sm:px-8"
-          disabled={!isConnected || !proposal || isBuying}
-          onClick={onBuy}
+          className={`w-full h-10 rounded-full px-6 sm:h-11 sm:px-8 ${evenOddBot?.isRunning ? 'animate-pulse' : ''}`}
+          disabled={evenOddBot
+            ? !evenOddBot.isRunning && !evenOddBot.canStart
+            : !isConnected || !proposal || isBuying}
+          onClick={evenOddBot ? evenOddBot.onToggle : onBuy}
         >
-          {isBuying
+          {evenOddBot?.isRunning
+            ? localize('STOP ATM BOT (Step {{step}}/{{max}})', {
+                step: Math.min(evenOddBot.martingaleStep + 1, evenOddBot.maxMartingaleSteps + 1),
+                max: evenOddBot.maxMartingaleSteps + 1,
+              })
+            : isBuying
             ? localize('Purchasing...')
             : proposal
               ? localize('ATM @ {{price}} USD', {
@@ -252,14 +263,35 @@ export function TradeControls({
                 })
               : localize('ATM Contract')}
         </Button>
+        {tradeType === 'even-odd' && evenOddBot && (
+          <EvenOddBotPanel
+            martingaleMultiplier={evenOddBot.martingaleMultiplier}
+            setMartingaleMultiplier={evenOddBot.setMartingaleMultiplier}
+            maxMartingaleSteps={evenOddBot.maxMartingaleSteps}
+            setMaxMartingaleSteps={evenOddBot.setMaxMartingaleSteps}
+          />
+        )}
       </div>
 
-      {isAuthenticated && (
-        <Button asChild variant="ghost" className="w-full text-sm text-muted-foreground hover:text-foreground">
-          <Link href="/reports">
-            <Localize i18n_default_text="View your positions →" />
-          </Link>
-        </Button>
+      {(isAuthenticated || (tradeType === 'even-odd' && evenOddBot)) && (
+        <div className="flex items-center justify-center gap-3 text-sm">
+          {isAuthenticated && (
+            <Button asChild variant="ghost" className="h-auto px-2 py-1 text-sm text-muted-foreground hover:text-foreground">
+              <Link href="/reports">
+                <Localize i18n_default_text="View your positions →" />
+              </Link>
+            </Button>
+          )}
+          {tradeType === 'even-odd' && evenOddBot && (
+            <button
+              type="button"
+              onClick={evenOddBot.onResetBrain}
+              className="text-xs text-muted-foreground/70 underline-offset-4 hover:text-muted-foreground hover:underline"
+            >
+              <Localize i18n_default_text="Reset Brain" />
+            </button>
+          )}
+        </div>
       )}
     </div>
   );

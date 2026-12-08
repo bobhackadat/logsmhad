@@ -23,6 +23,7 @@ import { SymbolSelector } from '@/components/custom/symbol-selector';
 import { ThemeToggle } from '@/components/custom/theme-toggle';
 import { HedgeBotPanel } from './hedge-bot-panel';
 import { EvenOddBotPanel } from './even-odd-bot-panel';
+import type { EvenOddBotControls } from './even-odd-bot-panel';
 import type { OpenPosition } from '@/hooks/use-open-positions';
 import type {
   AuthState,
@@ -36,6 +37,8 @@ import type {
 } from '@deriv/core';
 import type { ContractMode, TradeType, DigitStats } from '../lib/types';
 import { useSessionTradeTracking } from '@/hooks/use-session-stats';
+import { useEvenOddBot } from '@/hooks/use-even-odd-bot';
+import { resetEvenOddBrainMemory } from '@/lib/even-odd-ai-brain';
 import { ALL_CONTROL_KEYS } from '../lib/app-config';
 import type { ControlKey, DigitsAppConfig } from '../lib/app-config';
 
@@ -214,6 +217,64 @@ export function DigitsView({
   const { localize, locale } = useAppTranslations();
   const digitTradeTypeOptions = getDigitTradeTypeOptions(localize);
   const [showLoginPrompt, setShowLoginPrompt] = useState(false);
+  const [isEvenOddBotRunning, setIsEvenOddBotRunning] = useState(false);
+  const [martingaleMultiplier, setMartingaleMultiplier] = useState(2.1);
+  const [maxMartingaleSteps, setMaxMartingaleSteps] = useState(4);
+  const evenOddSymbol = tradeType === 'even-odd'
+    ? activeSymbol?.underlying_symbol ?? null
+    : null;
+  const canStartEvenOddBot = !editMode
+    && authState === 'authenticated'
+    && isConnected
+    && evenOddSymbol !== null;
+  const evenOddBot = useEvenOddBot({
+    ws,
+    isConnected: isConnected && tradeType === 'even-odd',
+    symbol: evenOddSymbol,
+    baseStake: Number.parseFloat(stake) || 1,
+    duration,
+    martingaleMultiplier,
+    maxMartingaleSteps,
+    isRunning: isEvenOddBotRunning,
+    pipSize,
+  });
+  const stopEvenOddBot = evenOddBot.stop;
+  const toggleEvenOddBot = useCallback(() => {
+    if (isEvenOddBotRunning) {
+      stopEvenOddBot();
+      setIsEvenOddBotRunning(false);
+    } else if (canStartEvenOddBot) {
+      setIsEvenOddBotRunning(true);
+    }
+  }, [canStartEvenOddBot, isEvenOddBotRunning, stopEvenOddBot]);
+
+  useEffect(() => {
+    if ((!canStartEvenOddBot || tradeType !== 'even-odd') && isEvenOddBotRunning) {
+      stopEvenOddBot();
+      setIsEvenOddBotRunning(false);
+    }
+  }, [canStartEvenOddBot, isEvenOddBotRunning, stopEvenOddBot, tradeType]);
+
+  useEffect(() => {
+    if (evenOddBot.error) {
+      toast.error(localize('Even/Odd bot failed'), { description: evenOddBot.error });
+    }
+  }, [evenOddBot.error, localize]);
+
+  const evenOddBotControls: EvenOddBotControls = {
+    isRunning: isEvenOddBotRunning,
+    martingaleStep: evenOddBot.martingaleStep,
+    martingaleMultiplier,
+    setMartingaleMultiplier,
+    maxMartingaleSteps,
+    setMaxMartingaleSteps,
+    canStart: canStartEvenOddBot,
+    onToggle: toggleEvenOddBot,
+    onResetBrain: () => {
+      if (evenOddSymbol) resetEvenOddBrainMemory(evenOddSymbol);
+    },
+  };
+
   const hedgeBotPanel = tradeType === 'over-under' ? (
     <HedgeBotPanel
       ws={ws}
@@ -223,16 +284,6 @@ export function DigitsView({
       duration={duration}
       balance={activeAccount ? Number(activeAccount.balance) : null}
       currency={activeAccount?.currency ?? 'USD'}
-      pipSize={pipSize}
-    />
-  ) : tradeType === 'even-odd' ? (
-    <EvenOddBotPanel
-      ws={ws}
-      isConnected={isConnected}
-      canTrade={!editMode && authState === 'authenticated'}
-      symbol={activeSymbol?.underlying_symbol ?? null}
-      duration={duration}
-      stake={stake}
       pipSize={pipSize}
     />
   ) : null;
@@ -366,6 +417,7 @@ export function DigitsView({
         isBuying={isBuying}
         isConnected={isConnected}
         isAuthenticated={authState === 'authenticated'}
+        evenOddBot={evenOddBotControls}
         editMode={editMode}
         onSelect={onSelect}
         selectedKey={selectedKey}
@@ -543,6 +595,7 @@ export function DigitsView({
                         buyError={buyError}
                         onClearBuyResult={clearBuyResult}
                         isAuthenticated={authState === 'authenticated'}
+                        evenOddBot={tradeType === 'even-odd' ? evenOddBotControls : undefined}
                         isMobile
                       />
                     </div>
@@ -627,6 +680,7 @@ export function DigitsView({
                       buyError={buyError}
                       onClearBuyResult={clearBuyResult}
                       isAuthenticated={authState === 'authenticated'}
+                      evenOddBot={tradeType === 'even-odd' ? evenOddBotControls : undefined}
                     />
                   </CardContent>
                 </Card>
@@ -650,7 +704,16 @@ export function DigitsView({
             proposal={proposal}
             onBuy={handleBuy}
             isBuying={isBuying}
+            evenOddBot={tradeType === 'even-odd' ? evenOddBotControls : undefined}
           />
+          {tradeType === 'even-odd' && (
+            <EvenOddBotPanel
+              martingaleMultiplier={martingaleMultiplier}
+              setMartingaleMultiplier={setMartingaleMultiplier}
+              maxMartingaleSteps={maxMartingaleSteps}
+              setMaxMartingaleSteps={setMaxMartingaleSteps}
+            />
+          )}
         </PinnedBuyBar>
       ) : inFlowFooter ? (
         /* Unpinned mobile: the same band the pinned bar ends in, minus the Buy

@@ -99,14 +99,22 @@ export function useEvenOddBot({
   const stepRef = useRef(0);
   const stakeRef = useRef(roundStake(baseStake));
   const busyRef = useRef(false);
+  const isRunningRef = useRef(isRunning);
   const executionIdRef = useRef(0);
   const mountedRef = useRef(true);
   const executeRef = useRef<(tick: Tick, aiDecision: EvenOddDecision) => Promise<void>>(async () => undefined);
+  const stop = useCallback(() => {
+    isRunningRef.current = false;
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
+
+  useEffect(() => {
+    isRunningRef.current = isRunning;
+  }, [isRunning]);
 
   useEffect(() => {
     stepRef.current = 0;
@@ -174,14 +182,16 @@ export function useEvenOddBot({
   }, []);
 
   const executeTrade = useCallback(async (tick: Tick, aiDecision: EvenOddDecision) => {
-    if (!ws || !isConnected || !symbol || busyRef.current || !isRunning) return;
+    if (!ws || !isConnected || !symbol || busyRef.current || !isRunningRef.current) return;
     busyRef.current = true;
     const executionId = ++executionIdRef.current;
     const safetyTimeout = setTimeout(() => {
       if (executionIdRef.current !== executionId) return;
       executionIdRef.current++;
       busyRef.current = false;
-      if (mountedRef.current) setError('Even/Odd trade exceeded the 12-second safety timeout.');
+      if (mountedRef.current && isRunningRef.current) {
+        setError('Even/Odd trade exceeded the 12-second safety timeout.');
+      }
     }, 12_000);
 
     try {
@@ -233,6 +243,7 @@ export function useEvenOddBot({
         return;
       }
 
+      if (!isRunningRef.current) return;
       const selected = guarded.side === 'DIGITEVEN' ? even : odd;
       const buy = await ws.send<BuyResponse>({
         buy: selected.id,
@@ -392,6 +403,7 @@ export function useEvenOddBot({
     currentStake,
     tradeCount,
     isRunning,
+    stop,
     regime: decision.regime as EvenOddRegime,
     side: decision.side,
   };
