@@ -22,6 +22,7 @@ import { SessionPerformancePanel } from './session-performance-panel';
 import { SymbolSelector } from '@/components/custom/symbol-selector';
 import { ThemeToggle } from '@/components/custom/theme-toggle';
 import { HedgeBotPanel } from './hedge-bot-panel';
+import { EvenOddBotPanel } from './even-odd-bot-panel';
 import type { OpenPosition } from '@/hooks/use-open-positions';
 import type {
   AuthState,
@@ -222,6 +223,16 @@ export function DigitsView({
       duration={duration}
       balance={activeAccount ? Number(activeAccount.balance) : null}
       currency={activeAccount?.currency ?? 'USD'}
+      pipSize={pipSize}
+    />
+  ) : tradeType === 'even-odd' ? (
+    <EvenOddBotPanel
+      ws={ws}
+      isConnected={isConnected}
+      canTrade={!editMode && authState === 'authenticated'}
+      symbol={activeSymbol?.underlying_symbol ?? null}
+      duration={duration}
+      stake={stake}
       pipSize={pipSize}
     />
   ) : null;
