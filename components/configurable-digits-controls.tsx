@@ -905,6 +905,8 @@ export function ConfigurableDigitsControls(props: ConfigurableDigitsControlsProp
             setMartingaleMultiplier={evenOddBot.setMartingaleMultiplier}
             maxMartingaleSteps={evenOddBot.maxMartingaleSteps}
             setMaxMartingaleSteps={evenOddBot.setMaxMartingaleSteps}
+            status={evenOddBot.status}
+            error={evenOddBot.error}
           />
         )}
       </>

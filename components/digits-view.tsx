@@ -268,6 +268,8 @@ export function DigitsView({
     setMartingaleMultiplier,
     maxMartingaleSteps,
     setMaxMartingaleSteps,
+    status: evenOddBot.status,
+    error: evenOddBot.error,
     canStart: canStartEvenOddBot,
     onToggle: toggleEvenOddBot,
     onResetBrain: () => {
@@ -712,6 +714,8 @@ export function DigitsView({
               setMartingaleMultiplier={setMartingaleMultiplier}
               maxMartingaleSteps={maxMartingaleSteps}
               setMaxMartingaleSteps={setMaxMartingaleSteps}
+              status={evenOddBot.status}
+              error={evenOddBot.error}
             />
           )}
         </PinnedBuyBar>

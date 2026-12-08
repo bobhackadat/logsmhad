@@ -22,6 +22,8 @@ export interface EvenOddDecision {
   side: EvenOddSide;
   confidence: number;
   calibratedProb: number;
+  rawProb: number;
+  agreeingAgents: number;
   evenProb: number;
   oddProb: number;
   regime: EvenOddRegime;
@@ -160,6 +162,7 @@ export class EvenOddAIBrain {
     const oddProb = 1 - evenProb;
     const side: EvenOddSide = evenProb >= oddProb ? 'DIGITEVEN' : 'DIGITODD';
     const confidence = Math.max(evenProb, oddProb) * 100;
+    const rawProb = side === 'DIGITEVEN' ? evenRaw : 1 - evenRaw;
     const regime = this.detectRegime(features);
     const matrixAnomaly = this.matrixProfileAnomaly(features);
     const entropyChaos = (features[19] ?? 0) > 0.992;
@@ -168,13 +171,16 @@ export class EvenOddAIBrain {
     const expectedValue = Math.max(evenProb, oddProb) * effectivePayout;
     const minimumExpectedValue = martingaleStep >= 1 ? 1.025 : 1.005;
     const minimumConsensus = martingaleStep >= 1 ? 0.67 : 0.60;
-    const consensus = this.directionalConsensus(features, side);
+    const agreeingAgents = this.countDirectionalAgents(features, side);
+    const consensus = agreeingAgents / Math.max(1, this.shadow.length);
     const expectedValueBlocked = expectedValue < minimumExpectedValue;
     const consensusBlocked = consensus < minimumConsensus;
-    const minimumTicks = this.ticksTrained >= 30;
+    const minimumTicks = this.buffer.length >= 10;
+    const qualifiedSignal = minimumTicks && agreeingAgents >= 8
+      && Math.max(rawProb, side === 'DIGITEVEN' ? evenProb : oddProb) >= 0.525;
     const conformalBlocked = consensusBlocked || matrixAnomaly > 2.0;
-    const shouldTrade = minimumTicks && !expectedValueBlocked
-      && !conformalBlocked && !entropyChaos && !falseBreakout;
+    const shouldTrade = qualifiedSignal || (minimumTicks && !expectedValueBlocked
+      && !conformalBlocked && !entropyChaos && !falseBreakout);
     const activeTraps: string[] = [];
     if (expectedValueBlocked) activeTraps.push('EXPECTED_VALUE_GUARD');
     if (consensusBlocked) activeTraps.push('CONFORMAL_CONSENSUS');
@@ -186,6 +192,8 @@ export class EvenOddAIBrain {
       side,
       confidence,
       calibratedProb: Math.max(evenProb, oddProb),
+      rawProb,
+      agreeingAgents,
       evenProb,
       oddProb,
       regime,
@@ -553,7 +561,7 @@ export class EvenOddAIBrain {
     return 'TRENDING_PARITY';
   }
 
-  private directionalConsensus(features: number[], side: EvenOddSide): number {
+  private countDirectionalAgents(features: number[], side: EvenOddSide): number {
     let agreeingAgents = 0;
     for (const agent of this.shadow) {
       let score = 0;
@@ -561,7 +569,7 @@ export class EvenOddAIBrain {
       const predictsEven = sigmoid(score) >= 0.5;
       if (predictsEven === (side === 'DIGITEVEN')) agreeingAgents++;
     }
-    return this.shadow.length ? agreeingAgents / this.shadow.length : 0;
+    return agreeingAgents;
   }
 
   private suffixModel(features: number[]): number {

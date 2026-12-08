@@ -50,6 +50,8 @@ const EMPTY_DECISION: EvenOddDecision = {
   side: 'DIGITEVEN',
   confidence: 0,
   calibratedProb: 0,
+  rawProb: 0,
+  agreeingAgents: 0,
   evenProb: 0.5,
   oddProb: 0.5,
   regime: 'HIGH_ENTROPY_CHAOS',
@@ -104,6 +106,7 @@ export function useEvenOddBot({
   const [martingaleStep, setMartingaleStep] = useState(0);
   const [currentStake, setCurrentStake] = useState(roundStake(baseStake));
   const [tradeCount, setTradeCount] = useState(0);
+  const [status, setStatus] = useState('Idle — Tap ATM to start');
 
   const stepRef = useRef(0);
   const stakeRef = useRef(roundStake(baseStake));
@@ -144,6 +147,7 @@ export function useEvenOddBot({
 
   useEffect(() => {
     isRunningRef.current = isRunning;
+    setStatus(isRunning ? 'Scanning (Waiting for ticks...)' : 'Idle — Tap ATM to start');
   }, [isRunning]);
 
   useEffect(() => {
@@ -222,6 +226,7 @@ export function useEvenOddBot({
       || !isRunningRef.current) return;
     if (Date.now() < rateLimitUntilRef.current) {
       setLastSkipReason('Entry paused during the Deriv rate-limit cooldown.');
+      setStatus('Skip: Deriv rate-limit cooldown');
       return;
     }
     rateLimitUntilRef.current = 0;
@@ -238,11 +243,11 @@ export function useEvenOddBot({
     }, 12_000);
 
     try {
-      setError(null);
       setLastSkipReason(null);
       const stake = roundStake(stakeRef.current);
       if (!isRunningRef.current) return;
       const contractType = aiDecision.side;
+      setStatus(`Buying ${contractType} @ $${stake.toFixed(2)}...`);
       const buy = await ws.send<BuyResponse>({
         buy: 1,
         price: stake,
@@ -259,6 +264,8 @@ export function useEvenOddBot({
       if (executionIdRef.current !== executionId) return;
       if (!buy.buy) throw new Error(`Deriv could not buy ${contractType}.`);
 
+      setError(null);
+      setStatus(`Monitoring ${contractType} contract...`);
       const settlement = await waitForSettlement(ws, buy.buy.contract_id, buy.buy);
       if (executionIdRef.current !== executionId) return;
 
@@ -405,7 +412,16 @@ export function useEvenOddBot({
     const handleTick = (tick: Tick) => {
       if (disposed || tick.symbol !== symbol) return;
       if (!bootstrapped) {
+        if (!isRunningRef.current) {
+          queuedTicks.push(tick);
+          if (queuedTicks.length > 500) queuedTicks.shift();
+          return;
+        }
+        brain.bootstrap([]);
+        bootstrapped = true;
         queuedTicks.push(tick);
+        queuedTicks.sort((a, b) => a.epoch - b.epoch).forEach(handleTick);
+        queuedTicks.length = 0;
         return;
       }
       const key = `${tick.epoch}:${tick.quote}`;
@@ -417,7 +433,20 @@ export function useEvenOddBot({
       cachedPayoutRatioRef.current = clampPayoutRatio(cachedPayoutRatioRef.current);
       const next = brain.onTick(aiTick, cachedPayoutRatioRef.current, stepRef.current);
       setDecision(next);
-      if (isRunning) {
+      if (isRunningRef.current && !busyRef.current) {
+        const trapLabels: Record<string, string> = {
+          EXPECTED_VALUE_GUARD: 'Low Expected Value',
+          CONFORMAL_CONSENSUS: 'Low Agent Consensus',
+          MATRIX_PROFILE_ANOMALY: 'Matrix-Profile Anomaly',
+          FALSE_BREAKOUT_PARITY_TRAP: 'False Breakout',
+          HIGH_ENTROPY_CHAOS: 'High Chaos',
+        };
+        const trap = next.shouldTrade ? undefined : next.activeTraps[0];
+        setStatus(trap
+          ? `Skip: ${trapLabels[trap] ?? trap}`
+          : `Scanning (Ticks: ${next.ticksTrained} | Next: ${next.side === 'DIGITEVEN' ? 'EVEN' : 'ODD'} ${(next.calibratedProb * 100).toFixed(1)}% | ${next.agreeingAgents}/15 agents)`);
+      }
+      if (isRunningRef.current) {
         void executeRef.current(next);
       }
     };
@@ -434,7 +463,7 @@ export function useEvenOddBot({
       end: 'latest',
       style: 'ticks',
     }).then((response) => {
-      if (disposed) return;
+      if (disposed || bootstrapped) return;
       const prices = response.history?.prices ?? [];
       const times = response.history?.times ?? [];
       const history: EvenOddTick[] = prices.map((quote, index) => ({
@@ -448,7 +477,14 @@ export function useEvenOddBot({
       queuedTicks.sort((a, b) => a.epoch - b.epoch).forEach(handleTick);
       queuedTicks.length = 0;
     }).catch((historyError: unknown) => {
-      if (!disposed) setError(`Historical tick bootstrap failed: ${apiError(historyError)}`);
+      if (disposed) return;
+      setError(`Historical tick bootstrap failed: ${apiError(historyError)}`);
+      if (!bootstrapped) {
+        brain.bootstrap([]);
+        bootstrapped = true;
+        queuedTicks.sort((a, b) => a.epoch - b.epoch).forEach(handleTick);
+        queuedTicks.length = 0;
+      }
     });
 
     socket.subscribe({ ticks: symbol }, () => undefined).then((subscription) => {
@@ -465,7 +501,7 @@ export function useEvenOddBot({
       unsubscribeMessages();
       if (tickUnsubscribe) void tickUnsubscribe();
     };
-  }, [isConnected, isRunning, pipSize, symbol, ws]);
+  }, [isConnected, pipSize, symbol, ws]);
 
   return {
     decision,
@@ -475,6 +511,7 @@ export function useEvenOddBot({
     martingaleStep,
     currentStake,
     tradeCount,
+    status,
     isRunning,
     stop,
     regime: decision.regime as EvenOddRegime,

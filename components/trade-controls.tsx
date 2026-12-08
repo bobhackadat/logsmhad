@@ -269,6 +269,8 @@ export function TradeControls({
             setMartingaleMultiplier={evenOddBot.setMartingaleMultiplier}
             maxMartingaleSteps={evenOddBot.maxMartingaleSteps}
             setMaxMartingaleSteps={evenOddBot.setMaxMartingaleSteps}
+            status={evenOddBot.status}
+            error={evenOddBot.error}
           />
         )}
       </div>

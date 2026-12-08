@@ -7,6 +7,8 @@ export interface EvenOddBotControls {
   setMartingaleMultiplier: (value: number) => void;
   maxMartingaleSteps: number;
   setMaxMartingaleSteps: (value: number) => void;
+  status: string;
+  error: string | null;
   canStart: boolean;
   onToggle: () => void;
   onResetBrain: () => void;
@@ -17,9 +19,16 @@ export function EvenOddBotPanel({
   setMartingaleMultiplier,
   maxMartingaleSteps,
   setMaxMartingaleSteps,
+  status,
+  error,
 }: Pick<
   EvenOddBotControls,
-  'martingaleMultiplier' | 'setMartingaleMultiplier' | 'maxMartingaleSteps' | 'setMaxMartingaleSteps'
+  | 'martingaleMultiplier'
+  | 'setMartingaleMultiplier'
+  | 'maxMartingaleSteps'
+  | 'setMaxMartingaleSteps'
+  | 'status'
+  | 'error'
 >) {
   return (
     <div className="grid grid-cols-2 gap-2 pt-2">
@@ -46,6 +55,13 @@ export function EvenOddBotPanel({
           className="h-9 min-w-0 rounded-md border border-border bg-background px-2 text-sm text-foreground"
         />
       </label>
+      <p
+        aria-live="polite"
+        className={`col-span-2 truncate text-[11px] ${error ? 'text-destructive' : 'text-muted-foreground'}`}
+        title={error ? `Error: ${error}` : status}
+      >
+        {error ? `Error: ${error}` : status}
+      </p>
     </div>
   );
 }
