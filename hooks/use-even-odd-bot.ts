@@ -251,10 +251,10 @@ export function useEvenOddBot({
         amount: stake,
         basis: 'stake',
         contract_type: contractType,
-        currency: tradeCurrency,
+        underlying_symbol: symbol,
         duration: tradeDuration,
         duration_unit: 't',
-        symbol,
+        currency: tradeCurrency,
       });
       if (executionIdRef.current !== executionId) return;
       const proposal = proposalResponse.proposal;
