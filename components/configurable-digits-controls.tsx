@@ -1026,7 +1026,8 @@ export function ConfigurableDigitsControls(props: ConfigurableDigitsControlsProp
         if (content === null) return null;
         return <div key={key}>{content}</div>;
       })}
-      {((isAuthenticated && showPositionsLink) || (tradeType === 'even-odd' && evenOddBot)) && (
+      {((isAuthenticated && showPositionsLink) ||
+        (showPositionsLink !== false && tradeType === 'even-odd' && evenOddBot)) && (
         <div className="flex items-center justify-center gap-3 text-sm">
           {isAuthenticated && showPositionsLink && (
             <Button asChild variant="ghost" className="h-auto px-2 py-1 text-sm text-muted-foreground hover:text-foreground">

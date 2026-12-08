@@ -112,9 +112,6 @@ export function useEvenOddBot({
   const stakeRef = useRef(roundStake(baseStake));
   const busyRef = useRef(false);
   const cachedPayoutRatioRef = useRef(DEFAULT_PAYOUT_RATIO);
-  const payoutConfigRef = useRef({ symbol, duration });
-  const lastPayoutRefreshAtRef = useRef(0);
-  const proposalInFlightRef = useRef(false);
   const rateLimitUntilRef = useRef(0);
   const rateLimitToastShownRef = useRef(false);
   const isRunningRef = useRef(isRunning);
@@ -222,8 +219,7 @@ export function useEvenOddBot({
         : 'Entry blocked by the payout guard or conformal consensus.');
       return;
     }
-    if (!ws || !isConnected || !symbol || busyRef.current || proposalInFlightRef.current
-      || !isRunningRef.current) return;
+    if (!ws || !isConnected || !symbol || busyRef.current || !isRunningRef.current) return;
     if (Date.now() < rateLimitUntilRef.current) {
       setLastSkipReason('Entry paused during the Deriv rate-limit cooldown.');
       setStatus('Skip: Deriv rate-limit cooldown');
@@ -245,21 +241,32 @@ export function useEvenOddBot({
     try {
       setLastSkipReason(null);
       const stake = roundStake(stakeRef.current);
+      const tradeDuration = Number.isFinite(duration) ? Math.max(1, Math.floor(duration)) : 1;
+      const tradeCurrency = currency.trim() || 'USD';
       if (!isRunningRef.current) return;
       const contractType = aiDecision.side;
       setStatus(`Buying ${contractType} @ $${stake.toFixed(2)}...`);
+      const proposalResponse = await ws.send<ProposalResponse>({
+        proposal: 1,
+        amount: stake,
+        basis: 'stake',
+        contract_type: contractType,
+        currency: tradeCurrency,
+        duration: tradeDuration,
+        duration_unit: 't',
+        symbol,
+      });
+      if (executionIdRef.current !== executionId) return;
+      const proposal = proposalResponse.proposal;
+      if (!proposal.id || !Number.isFinite(proposal.ask_price) || proposal.ask_price <= 0 ||
+        !Number.isFinite(proposal.payout) || proposal.payout <= 0) {
+        throw new Error(`Deriv returned incomplete ${contractType} proposal data.`);
+      }
+      cachedPayoutRatioRef.current = clampPayoutRatio(proposal.payout / proposal.ask_price);
+
       const buy = await ws.send<BuyResponse>({
-        buy: 1,
+        buy: proposal.id,
         price: stake,
-        parameters: {
-          amount: stake,
-          basis: 'stake',
-          contract_type: contractType,
-          currency,
-          duration,
-          duration_unit: 't',
-          symbol,
-        },
       });
       if (executionIdRef.current !== executionId) return;
       if (!buy.buy) throw new Error(`Deriv could not buy ${contractType}.`);
@@ -321,73 +328,8 @@ export function useEvenOddBot({
   }, [executeTrade]);
 
   useEffect(() => {
-    if (!ws || !isConnected || !symbol || !isRunning) return;
-
-    if (payoutConfigRef.current.symbol !== symbol ||
-      payoutConfigRef.current.duration !== duration) {
-      cachedPayoutRatioRef.current = DEFAULT_PAYOUT_RATIO;
-      payoutConfigRef.current = { symbol, duration };
-    }
-
-    const socket = ws;
-    let disposed = false;
-    let refreshTimeout: ReturnType<typeof setTimeout>;
-
-    const scheduleRefresh = (delay: number) => {
-      refreshTimeout = setTimeout(() => { void refreshPayoutRatio(); }, delay);
-    };
-
-    const refreshPayoutRatio = async () => {
-      if (disposed) return;
-      const nextAllowedAt = Math.max(
-        lastPayoutRefreshAtRef.current + 15_000,
-        rateLimitUntilRef.current,
-      );
-      if (Date.now() < nextAllowedAt) {
-        scheduleRefresh(nextAllowedAt - Date.now());
-        return;
-      }
-      if (busyRef.current || proposalInFlightRef.current) {
-        scheduleRefresh(250);
-        return;
-      }
-
-      rateLimitUntilRef.current = 0;
-      rateLimitToastShownRef.current = false;
-      proposalInFlightRef.current = true;
-      lastPayoutRefreshAtRef.current = Date.now();
-      try {
-        const response = await socket.send<ProposalResponse>({
-          proposal: 1,
-          amount: roundStake(stakeRef.current),
-          basis: 'stake',
-          contract_type: 'DIGITEVEN',
-          underlying_symbol: symbol,
-          duration,
-          duration_unit: 't',
-          currency,
-        });
-        if (disposed) return;
-        const { ask_price: askPrice, payout } = response.proposal;
-        if (!Number.isFinite(askPrice) || askPrice <= 0 ||
-          !Number.isFinite(payout) || payout <= 0) {
-          throw new Error('Deriv returned incomplete Even/Odd proposal data.');
-        }
-        cachedPayoutRatioRef.current = clampPayoutRatio(payout / askPrice);
-      } catch (proposalError) {
-        if (!disposed) recordRequestError(proposalError);
-      } finally {
-        proposalInFlightRef.current = false;
-        if (!disposed) scheduleRefresh(15_000);
-      }
-    };
-
-    void refreshPayoutRatio();
-    return () => {
-      disposed = true;
-      clearTimeout(refreshTimeout);
-    };
-  }, [currency, duration, isConnected, isRunning, recordRequestError, symbol, ws]);
+    cachedPayoutRatioRef.current = DEFAULT_PAYOUT_RATIO;
+  }, [duration, symbol]);
 
   useEffect(() => {
     if (!ws || !isConnected || !symbol) {
