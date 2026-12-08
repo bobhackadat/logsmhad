@@ -68,7 +68,7 @@ function storageKey(symbol: string): string {
 export class EvenOddAIBrain {
   private static readonly MAX_BUFFER = 500;
   private static readonly WARMUP_EPOCHS = 8;
-  static readonly SHADOW_COUNT = 16;
+  static readonly SHADOW_COUNT = 15;
   static readonly FEATURE_COUNT = 40;
 
   private symbol: string;
@@ -154,23 +154,30 @@ export class EvenOddAIBrain {
 
     const features = this.extractFeatures(this.buffer, this.buffer.length);
     const evenRaw = this.predict(features);
-    const evenProb = clamp01(sigmoid(this.calibrator[0] + this.calibrator[1] * evenRaw));
+    let evenProb = clamp01(sigmoid(this.calibrator[0] + this.calibrator[1] * evenRaw));
+    if (evenRaw >= 0.55) evenProb = Math.max(evenProb, 0.52);
+    else if (evenRaw <= 0.45) evenProb = Math.min(evenProb, 0.48);
     const oddProb = 1 - evenProb;
     const side: EvenOddSide = evenProb >= oddProb ? 'DIGITEVEN' : 'DIGITODD';
     const confidence = Math.max(evenProb, oddProb) * 100;
     const regime = this.detectRegime(features);
-    const disagreement = this.ensembleDisagreement(features);
     const matrixAnomaly = this.matrixProfileAnomaly(features);
-    const entropyChaos = regime === 'HIGH_ENTROPY_CHAOS';
+    const entropyChaos = (features[19] ?? 0) > 0.992;
     const falseBreakout = this.falseBreakoutTrap();
-    const liveThreshold = martingaleStep >= 1 ? 1.07 : 1.04;
-    const payoffGuard = Math.max(evenProb, oddProb) * livePayout >= liveThreshold;
+    const effectivePayout = livePayout > 1.1 ? livePayout : 1.95;
+    const expectedValue = Math.max(evenProb, oddProb) * effectivePayout;
+    const minimumExpectedValue = martingaleStep >= 1 ? 1.025 : 1.005;
+    const minimumConsensus = martingaleStep >= 1 ? 0.67 : 0.60;
+    const consensus = this.directionalConsensus(features, side);
+    const expectedValueBlocked = expectedValue < minimumExpectedValue;
+    const consensusBlocked = consensus < minimumConsensus;
     const minimumTicks = this.ticksTrained >= 30;
-    const conformalBlocked = disagreement > 0.16 || matrixAnomaly > 2.0;
-    const shouldTrade = minimumTicks && livePayout > 0 && payoffGuard
+    const conformalBlocked = consensusBlocked || matrixAnomaly > 2.0;
+    const shouldTrade = minimumTicks && !expectedValueBlocked
       && !conformalBlocked && !entropyChaos && !falseBreakout;
     const activeTraps: string[] = [];
-    if (disagreement > 0.16) activeTraps.push('CONFORMAL_DISAGREE');
+    if (expectedValueBlocked) activeTraps.push('EXPECTED_VALUE_GUARD');
+    if (consensusBlocked) activeTraps.push('CONFORMAL_CONSENSUS');
     if (matrixAnomaly > 2) activeTraps.push('MATRIX_PROFILE_ANOMALY');
     if (falseBreakout) activeTraps.push('FALSE_BREAKOUT_PARITY_TRAP');
     if (entropyChaos) activeTraps.push('HIGH_ENTROPY_CHAOS');
@@ -540,21 +547,21 @@ export class EvenOddAIBrain {
     const entropy = features[19] ?? 0;
     const alternation = features[23] ?? 0.5;
     const trend = Math.abs((features[18] ?? 0.5) - 0.5);
-    if (entropy > 0.88) return 'HIGH_ENTROPY_CHAOS';
+    if (entropy > 0.992) return 'HIGH_ENTROPY_CHAOS';
     if (alternation > 0.72) return 'PERIODIC_WAVE';
     if (trend < 0.08) return 'MEAN_REVERTING';
     return 'TRENDING_PARITY';
   }
 
-  private ensembleDisagreement(features: number[]): number {
-    const probs = [
-      this.predict(features),
-      sigmoid(this.reservoir.reduce((sum, value) => sum + value, 0)),
-      this.suffixModel(features),
-      this.ngramModel(features),
-    ];
-    const mean = probs.reduce((sum, value) => sum + value, 0) / probs.length;
-    return Math.sqrt(probs.reduce((sum, value) => sum + (value - mean) ** 2, 0) / probs.length);
+  private directionalConsensus(features: number[], side: EvenOddSide): number {
+    let agreeingAgents = 0;
+    for (const agent of this.shadow) {
+      let score = 0;
+      for (let i = 0; i < 40; i++) score += agent[i] * features[i];
+      const predictsEven = sigmoid(score) >= 0.5;
+      if (predictsEven === (side === 'DIGITEVEN')) agreeingAgents++;
+    }
+    return this.shadow.length ? agreeingAgents / this.shadow.length : 0;
   }
 
   private suffixModel(features: number[]): number {

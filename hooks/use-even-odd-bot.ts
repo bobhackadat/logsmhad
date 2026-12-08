@@ -37,6 +37,15 @@ export interface UseEvenOddBotParams {
 export const roundStake = (value: number): number =>
   Math.max(0.35, Math.round(value * 100) / 100);
 
+const DEFAULT_PAYOUT_RATIO = 1.95;
+const MIN_PAYOUT_RATIO = 1.85;
+const MAX_PAYOUT_RATIO = 2.10;
+
+function clampPayoutRatio(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_PAYOUT_RATIO;
+  return Math.min(MAX_PAYOUT_RATIO, Math.max(MIN_PAYOUT_RATIO, value));
+}
+
 const EMPTY_DECISION: EvenOddDecision = {
   side: 'DIGITEVEN',
   confidence: 0,
@@ -99,7 +108,7 @@ export function useEvenOddBot({
   const stepRef = useRef(0);
   const stakeRef = useRef(roundStake(baseStake));
   const busyRef = useRef(false);
-  const cachedPayoutRatioRef = useRef(1.95);
+  const cachedPayoutRatioRef = useRef(DEFAULT_PAYOUT_RATIO);
   const payoutConfigRef = useRef({ symbol, duration });
   const lastPayoutRefreshAtRef = useRef(0);
   const proposalInFlightRef = useRef(false);
@@ -309,7 +318,7 @@ export function useEvenOddBot({
 
     if (payoutConfigRef.current.symbol !== symbol ||
       payoutConfigRef.current.duration !== duration) {
-      cachedPayoutRatioRef.current = 1.95;
+      cachedPayoutRatioRef.current = DEFAULT_PAYOUT_RATIO;
       payoutConfigRef.current = { symbol, duration };
     }
 
@@ -357,7 +366,7 @@ export function useEvenOddBot({
           !Number.isFinite(payout) || payout <= 0) {
           throw new Error('Deriv returned incomplete Even/Odd proposal data.');
         }
-        cachedPayoutRatioRef.current = payout / askPrice;
+        cachedPayoutRatioRef.current = clampPayoutRatio(payout / askPrice);
       } catch (proposalError) {
         if (!disposed) recordRequestError(proposalError);
       } finally {
@@ -405,6 +414,7 @@ export function useEvenOddBot({
       if (dedupe.size > 1000) dedupe.clear();
       const aiTick = toEvenOddTick(tick, pipSize);
       setCurrentTick(tick);
+      cachedPayoutRatioRef.current = clampPayoutRatio(cachedPayoutRatioRef.current);
       const next = brain.onTick(aiTick, cachedPayoutRatioRef.current, stepRef.current);
       setDecision(next);
       if (isRunning) {
