@@ -99,12 +99,33 @@ export function useEvenOddBot({
   const stepRef = useRef(0);
   const stakeRef = useRef(roundStake(baseStake));
   const busyRef = useRef(false);
+  const cachedPayoutRatioRef = useRef(1.95);
+  const payoutConfigRef = useRef({ symbol, duration });
+  const lastPayoutRefreshAtRef = useRef(0);
+  const proposalInFlightRef = useRef(false);
+  const rateLimitUntilRef = useRef(0);
+  const rateLimitToastShownRef = useRef(false);
   const isRunningRef = useRef(isRunning);
   const executionIdRef = useRef(0);
   const mountedRef = useRef(true);
-  const executeRef = useRef<(tick: Tick, aiDecision: EvenOddDecision) => Promise<void>>(async () => undefined);
+  const executeRef = useRef<(aiDecision: EvenOddDecision) => Promise<void>>(async () => undefined);
   const stop = useCallback(() => {
     isRunningRef.current = false;
+  }, []);
+  const recordRequestError = useCallback((requestError: unknown) => {
+    const message = apiError(requestError);
+    const rateLimitText = isDerivApiError(requestError)
+      ? `${requestError.code} ${requestError.message}`
+      : message;
+    if (/ratelimit|rate[\s_-]*limit/i.test(rateLimitText)) {
+      rateLimitUntilRef.current = Math.max(rateLimitUntilRef.current, Date.now() + 10_000);
+      if (!rateLimitToastShownRef.current) {
+        rateLimitToastShownRef.current = true;
+        setError(message);
+      }
+      return;
+    }
+    setError(message);
   }, []);
 
   useEffect(() => {
@@ -181,8 +202,21 @@ export function useEvenOddBot({
     });
   }, []);
 
-  const executeTrade = useCallback(async (tick: Tick, aiDecision: EvenOddDecision) => {
-    if (!ws || !isConnected || !symbol || busyRef.current || !isRunningRef.current) return;
+  const executeTrade = useCallback(async (aiDecision: EvenOddDecision) => {
+    if (!aiDecision.shouldTrade) {
+      setLastSkipReason(aiDecision.activeTraps.length
+        ? `Entry blocked: ${aiDecision.activeTraps.join(', ')}`
+        : 'Entry blocked by the payout guard or conformal consensus.');
+      return;
+    }
+    if (!ws || !isConnected || !symbol || busyRef.current || proposalInFlightRef.current
+      || !isRunningRef.current) return;
+    if (Date.now() < rateLimitUntilRef.current) {
+      setLastSkipReason('Entry paused during the Deriv rate-limit cooldown.');
+      return;
+    }
+    rateLimitUntilRef.current = 0;
+    rateLimitToastShownRef.current = false;
     busyRef.current = true;
     const executionId = ++executionIdRef.current;
     const safetyTimeout = setTimeout(() => {
@@ -198,59 +232,23 @@ export function useEvenOddBot({
       setError(null);
       setLastSkipReason(null);
       const stake = roundStake(stakeRef.current);
-      const [evenResponse, oddResponse] = await Promise.all([
-        ws.send<ProposalResponse>({
-          proposal: 1,
-          amount: stake,
-          basis: 'stake',
-          contract_type: 'DIGITEVEN',
-          underlying_symbol: symbol,
-          duration,
-          duration_unit: 't',
-          currency,
-        }),
-        ws.send<ProposalResponse>({
-          proposal: 1,
-          amount: stake,
-          basis: 'stake',
-          contract_type: 'DIGITODD',
-          underlying_symbol: symbol,
-          duration,
-          duration_unit: 't',
-          currency,
-        }),
-      ]);
-      if (executionIdRef.current !== executionId) return;
-
-      const even = evenResponse.proposal;
-      const odd = oddResponse.proposal;
-      if (!even?.id || !odd?.id ||
-        !Number.isFinite(even.payout) || !Number.isFinite(odd.payout)) {
-        throw new Error('Deriv returned incomplete Even/Odd proposal data.');
-      }
-
-      const livePayout = aiDecision.side === 'DIGITEVEN' ? even.payout : odd.payout;
-      const guarded = brainRef.current?.onTick(
-        toEvenOddTick(tick, pipSize),
-        livePayout,
-        stepRef.current,
-      ) ?? aiDecision;
-      setDecision(guarded);
-      if (!guarded.shouldTrade) {
-        setLastSkipReason(guarded.activeTraps.length
-          ? `Entry blocked: ${guarded.activeTraps.join(', ')}`
-          : 'Entry blocked by the payout guard or conformal consensus.');
-        return;
-      }
-
       if (!isRunningRef.current) return;
-      const selected = guarded.side === 'DIGITEVEN' ? even : odd;
+      const contractType = aiDecision.side;
       const buy = await ws.send<BuyResponse>({
-        buy: selected.id,
-        price: String(roundStake(stake)),
+        buy: 1,
+        price: stake,
+        parameters: {
+          amount: stake,
+          basis: 'stake',
+          contract_type: contractType,
+          currency,
+          duration,
+          duration_unit: 't',
+          symbol,
+        },
       });
       if (executionIdRef.current !== executionId) return;
-      if (!buy.buy) throw new Error(`Deriv could not buy ${guarded.side}.`);
+      if (!buy.buy) throw new Error(`Deriv could not buy ${contractType}.`);
 
       const settlement = await waitForSettlement(ws, buy.buy.contract_id, buy.buy);
       if (executionIdRef.current !== executionId) return;
@@ -260,7 +258,7 @@ export function useEvenOddBot({
         || (!settlement.status || settlement.status === 'open'
           ? Number(settlement.profit ?? 0) > 0
           : false);
-      brainRef.current?.recordTradeOutcome(guarded.side, won);
+      brainRef.current?.recordTradeOutcome(contractType, won);
       setTradeCount((count) => count + 1);
 
       if (won) {
@@ -282,7 +280,7 @@ export function useEvenOddBot({
       setCurrentStake(stakeRef.current);
     } catch (tradeError) {
       if (mountedRef.current && executionIdRef.current === executionId) {
-        setError(apiError(tradeError));
+        recordRequestError(tradeError);
       }
     } finally {
       clearTimeout(safetyTimeout);
@@ -293,10 +291,9 @@ export function useEvenOddBot({
     currency,
     duration,
     isConnected,
-    isRunning,
     maxMartingaleSteps,
     martingaleMultiplier,
-    pipSize,
+    recordRequestError,
     recordContract,
     symbol,
     waitForSettlement,
@@ -306,6 +303,75 @@ export function useEvenOddBot({
   useEffect(() => {
     executeRef.current = executeTrade;
   }, [executeTrade]);
+
+  useEffect(() => {
+    if (!ws || !isConnected || !symbol || !isRunning) return;
+
+    if (payoutConfigRef.current.symbol !== symbol ||
+      payoutConfigRef.current.duration !== duration) {
+      cachedPayoutRatioRef.current = 1.95;
+      payoutConfigRef.current = { symbol, duration };
+    }
+
+    const socket = ws;
+    let disposed = false;
+    let refreshTimeout: ReturnType<typeof setTimeout>;
+
+    const scheduleRefresh = (delay: number) => {
+      refreshTimeout = setTimeout(() => { void refreshPayoutRatio(); }, delay);
+    };
+
+    const refreshPayoutRatio = async () => {
+      if (disposed) return;
+      const nextAllowedAt = Math.max(
+        lastPayoutRefreshAtRef.current + 15_000,
+        rateLimitUntilRef.current,
+      );
+      if (Date.now() < nextAllowedAt) {
+        scheduleRefresh(nextAllowedAt - Date.now());
+        return;
+      }
+      if (busyRef.current || proposalInFlightRef.current) {
+        scheduleRefresh(250);
+        return;
+      }
+
+      rateLimitUntilRef.current = 0;
+      rateLimitToastShownRef.current = false;
+      proposalInFlightRef.current = true;
+      lastPayoutRefreshAtRef.current = Date.now();
+      try {
+        const response = await socket.send<ProposalResponse>({
+          proposal: 1,
+          amount: roundStake(stakeRef.current),
+          basis: 'stake',
+          contract_type: 'DIGITEVEN',
+          underlying_symbol: symbol,
+          duration,
+          duration_unit: 't',
+          currency,
+        });
+        if (disposed) return;
+        const { ask_price: askPrice, payout } = response.proposal;
+        if (!Number.isFinite(askPrice) || askPrice <= 0 ||
+          !Number.isFinite(payout) || payout <= 0) {
+          throw new Error('Deriv returned incomplete Even/Odd proposal data.');
+        }
+        cachedPayoutRatioRef.current = payout / askPrice;
+      } catch (proposalError) {
+        if (!disposed) recordRequestError(proposalError);
+      } finally {
+        proposalInFlightRef.current = false;
+        if (!disposed) scheduleRefresh(15_000);
+      }
+    };
+
+    void refreshPayoutRatio();
+    return () => {
+      disposed = true;
+      clearTimeout(refreshTimeout);
+    };
+  }, [currency, duration, isConnected, isRunning, recordRequestError, symbol, ws]);
 
   useEffect(() => {
     if (!ws || !isConnected || !symbol) {
@@ -339,13 +405,10 @@ export function useEvenOddBot({
       if (dedupe.size > 1000) dedupe.clear();
       const aiTick = toEvenOddTick(tick, pipSize);
       setCurrentTick(tick);
+      const next = brain.onTick(aiTick, cachedPayoutRatioRef.current, stepRef.current);
+      setDecision(next);
       if (isRunning) {
-        const beforeDecision = brain.onTick(aiTick, 0, stepRef.current);
-        setDecision(beforeDecision);
-        void executeRef.current(tick, beforeDecision);
-      } else {
-        const next = brain.onTick(aiTick, 0, stepRef.current);
-        setDecision(next);
+        void executeRef.current(next);
       }
     };
 
