@@ -34,6 +34,8 @@ export interface EvenOddDecision {
   ticksTrained: number;
   livePayout: number;
   martingaleStep: number;
+  satelliteInfluence: number;
+  satelliteTag: string;
   featureVector: number[];
 }
 
@@ -109,8 +111,19 @@ export class EvenOddAIBrain {
   private lastEpoch: number | null = null;
   private lastProb = 0.5;
   private satelliteAtlas: SatelliteUplinkAtlas | null = null;
-  private satelliteSuffix = new Map<string, { even: number; odd: number }>();
-  private satelliteMotifs = new Map<string, { even: number; odd: number }>();
+  private residualMlpPriorBias = 0;
+  private digitTensor: number[] = [];
+  private suffixAtlas = new Map<string, { even: number; odd: number }>();
+  private fiveDigitMotifs = new Map<string, {
+    even: number;
+    odd: number;
+    evenWinRate: number;
+    oddWinRate: number;
+  }>();
+  private streakHazardCurve: SatelliteUplinkAtlas['streakHazardCurve'] = [];
+  private causalQuoteMatrix: SatelliteUplinkAtlas['causalQuoteMatrix'] = [];
+  private circadianHourProfile: SatelliteUplinkAtlas['circadianHourProfile'] = [];
+  private martingaleRiskCurve: SatelliteUplinkAtlas['martingaleRiskCurve'] = [];
 
   constructor(symbol = 'R_100') {
     this.symbol = symbol;
@@ -155,14 +168,53 @@ export class EvenOddAIBrain {
   ingestSatelliteAtlas(atlas: SatelliteUplinkAtlas): void {
     if (!atlas || atlas.version !== 3 || atlas.symbol !== this.symbol
       || !Array.isArray(atlas.digitTensor) || atlas.digitTensor.length !== 2_000
-      || !Array.isArray(atlas.championGenome) || atlas.championGenome.length !== 40) return;
+      || !Array.isArray(atlas.championGenome) || atlas.championGenome.length !== 40
+      || !atlas.championGenome.every(Number.isFinite)
+      || !Number.isFinite(atlas.distilledPriors?.evenRate)) return;
     this.satelliteAtlas = atlas;
-    this.satelliteSuffix = new Map(
+    this.digitTensor = atlas.digitTensor.slice();
+    this.suffixAtlas = new Map(
       atlas.suffixAtlas.map((row) => [row.key, { even: row.even, odd: row.odd }]),
     );
-    this.satelliteMotifs = new Map(
-      atlas.fiveDigitMotifs.map((row) => [row.digits.join(''), { even: row.even, odd: row.odd }]),
+    this.fiveDigitMotifs = new Map(
+      atlas.fiveDigitMotifs.map((row) => [row.digits.join(''), {
+        even: row.even,
+        odd: row.odd,
+        evenWinRate: row.evenWinRate,
+        oddWinRate: row.oddWinRate,
+      }]),
     );
+    this.streakHazardCurve = atlas.streakHazardCurve.slice();
+    this.causalQuoteMatrix = atlas.causalQuoteMatrix.slice();
+    this.circadianHourProfile = atlas.circadianHourProfile.slice();
+    this.martingaleRiskCurve = atlas.martingaleRiskCurve.slice();
+
+    const influence = this.satelliteInfluence();
+    const genome = atlas.championGenome;
+    const blend = Math.min(0.6, 0.25 + influence * 0.35);
+    const sync = atlas.crossIndexSyncScore;
+    const agentBlend = blend * (sync < 0.35 ? 1.15 : sync > 0.75 ? 0.85 : 1);
+    this.championGenome.set(genome);
+    for (let index = 0; index < this.liveWeights.length; index++) {
+      this.liveWeights[index] = this.liveWeights[index] * (1 - blend) + genome[index] * blend;
+      for (const agent of this.shadow) {
+        agent[index] = agent[index] * (1 - agentBlend) + genome[index] * agentBlend;
+      }
+    }
+    const priorRate = clamp01(atlas.distilledPriors.evenRate);
+    const priorLogit = Math.log(Math.max(0.01, priorRate) / Math.max(0.01, 1 - priorRate));
+    const volatilityScale = 1 / (1 + Math.max(0, atlas.distilledPriors.volatility));
+    this.residualMlpPriorBias = this.residualMlpPriorBias * (1 - blend)
+      + priorLogit * volatilityScale * blend;
+    const regimeTargets = sync >= 0.75
+      ? [0.2, 0.45, 0.2, 0.15]
+      : sync <= 0.35
+        ? [0.4, 0.15, 0.3, 0.15]
+        : [0.25, 0.25, 0.25, 0.25];
+    for (let index = 0; index < this.regimeMetaWeights.length; index++) {
+      this.regimeMetaWeights[index] = this.regimeMetaWeights[index] * (1 - blend)
+        + regimeTargets[index] * blend;
+    }
   }
 
   onTick(tick: EvenOddTick, livePayout = 0, martingaleStep = 0): EvenOddDecision {
@@ -184,6 +236,10 @@ export class EvenOddAIBrain {
     let evenProb = clamp01(sigmoid(this.calibrator[0] + this.calibrator[1] * evenRaw));
     if (evenRaw >= 0.55) evenProb = Math.max(evenProb, 0.52);
     else if (evenRaw <= 0.45) evenProb = Math.min(evenProb, 0.48);
+    const motifSignal = this.satelliteMotifSignal();
+    if (motifSignal) {
+      evenProb = clamp01(evenProb + (motifSignal.even ? motifSignal.boost : -motifSignal.boost));
+    }
     const oddProb = 1 - evenProb;
     const side: EvenOddSide = evenProb >= oddProb ? 'DIGITEVEN' : 'DIGITODD';
     const confidence = Math.max(evenProb, oddProb) * 100;
@@ -191,24 +247,31 @@ export class EvenOddAIBrain {
     const regime = this.detectRegime(features);
     const matrixAnomaly = this.matrixProfileAnomaly(features);
     const entropyChaos = (features[19] ?? 0) > 0.992;
-    const falseBreakout = this.falseBreakoutTrap() || this.satelliteTrap();
+    const satelliteTrap = this.satelliteTrap();
+    const falseBreakout = this.falseBreakoutTrap() || satelliteTrap;
     const effectivePayout = livePayout > 1.1 ? livePayout : 1.95;
     const expectedValue = Math.max(evenProb, oddProb) * effectivePayout;
     const satelliteWeight = this.satelliteInfluence();
     const riskMultiplier = this.satelliteRiskMultiplier();
+    const elevatedMartingaleRisk = martingaleStep >= 1 && riskMultiplier >= 1.25;
     const minimumExpectedValue = (martingaleStep >= 1 ? 1.025 : 1.005)
-      * (1 + Math.max(0, riskMultiplier - 1) * satelliteWeight * 0.01);
-    const minimumConsensus = Math.min(0.8,
-      (martingaleStep >= 1 ? 0.67 : 0.60) + Math.max(0, riskMultiplier - 1) * satelliteWeight * 0.025);
+      + (satelliteTrap ? 0.06 : 0) + (elevatedMartingaleRisk ? 0.05 : 0)
+      + Math.max(0, riskMultiplier - 1) * satelliteWeight * 0.01;
+    const minimumConsensus = Math.min(0.9,
+      (martingaleStep >= 1 ? 0.67 : 0.60)
+      + (satelliteTrap ? 0.10 : 0) + (elevatedMartingaleRisk ? 0.08 : 0)
+      + Math.max(0, riskMultiplier - 1) * satelliteWeight * 0.025);
     const agreeingAgents = this.countDirectionalAgents(features, side);
-    const consensus = agreeingAgents / Math.max(1, this.shadow.length);
+    const consensus = Math.min(1,
+      agreeingAgents / Math.max(1, this.shadow.length) + (motifSignal?.consensusBoost ?? 0));
     const expectedValueBlocked = expectedValue < minimumExpectedValue;
     const consensusBlocked = consensus < minimumConsensus;
     const minimumTicks = this.buffer.length >= 10;
-    const qualifiedSignal = minimumTicks && agreeingAgents >= 8
+    const qualifiedSignal = minimumTicks && consensus >= minimumConsensus
       && Math.max(rawProb, side === 'DIGITEVEN' ? evenProb : oddProb) >= 0.525;
     const conformalBlocked = consensusBlocked || matrixAnomaly > 2.0;
-    const shouldTrade = qualifiedSignal || (minimumTicks && !expectedValueBlocked
+    const shouldTrade = (qualifiedSignal && !expectedValueBlocked && !consensusBlocked)
+      || (minimumTicks && !expectedValueBlocked
       && !conformalBlocked && !entropyChaos && !falseBreakout);
     const activeTraps: string[] = [];
     if (expectedValueBlocked) activeTraps.push('EXPECTED_VALUE_GUARD');
@@ -216,6 +279,9 @@ export class EvenOddAIBrain {
     if (matrixAnomaly > 2) activeTraps.push('MATRIX_PROFILE_ANOMALY');
     if (falseBreakout) activeTraps.push('FALSE_BREAKOUT_PARITY_TRAP');
     if (entropyChaos) activeTraps.push('HIGH_ENTROPY_CHAOS');
+    if (satelliteTrap) activeTraps.push('SATELLITE_TRAP_GUARD');
+    if (elevatedMartingaleRisk) activeTraps.push('MARTINGALE_STREAK_GUARD');
+    const satelliteTag = this.satelliteTag(motifSignal, satelliteTrap);
 
     return {
       side,
@@ -231,6 +297,8 @@ export class EvenOddAIBrain {
       ticksTrained: this.ticksTrained,
       livePayout,
       martingaleStep,
+      satelliteInfluence: satelliteWeight,
+      satelliteTag,
       featureVector: Array.from(features),
     };
   }
@@ -285,12 +353,19 @@ export class EvenOddAIBrain {
     this.cusumNegative = 0;
     this.lastQuote = null;
     this.lastEpoch = null;
+    this.residualMlpPriorBias = 0;
   }
 
   private clearSatelliteAtlas(): void {
     this.satelliteAtlas = null;
-    this.satelliteSuffix.clear();
-    this.satelliteMotifs.clear();
+    this.digitTensor = [];
+    this.suffixAtlas.clear();
+    this.fiveDigitMotifs.clear();
+    this.streakHazardCurve = [];
+    this.causalQuoteMatrix = [];
+    this.circadianHourProfile = [];
+    this.martingaleRiskCurve = [];
+    this.residualMlpPriorBias = 0;
   }
 
   private seedReservoir(): void {
@@ -515,6 +590,7 @@ export class EvenOddAIBrain {
       score += weighted;
     }
     for (let i = 0; i < 64; i++) score += this.reservoir[i] * this.reservoirWeights[i] * 0.01;
+    score += this.residualMlpPriorBias * this.satelliteInfluence() * 0.2;
     const liveProbability = sigmoid(score);
     const satelliteProbability = this.satelliteProbability(features);
     const influence = this.satelliteInfluence();
@@ -596,8 +672,11 @@ export class EvenOddAIBrain {
     const entropy = features[19] ?? 0;
     const alternation = features[23] ?? 0.5;
     const trend = Math.abs((features[18] ?? 0.5) - 0.5);
+    const sync = this.satelliteAtlas?.crossIndexSyncScore ?? 0.5;
     if (entropy > 0.992) return 'HIGH_ENTROPY_CHAOS';
     if (alternation > 0.72) return 'PERIODIC_WAVE';
+    if (sync >= 0.75 && trend < 0.12) return 'MEAN_REVERTING';
+    if (sync <= 0.35 && (features[21] ?? 0) >= 0.15) return 'TRENDING_PARITY';
     if (trend < 0.08) return 'MEAN_REVERTING';
     return 'TRENDING_PARITY';
   }
@@ -639,18 +718,18 @@ export class EvenOddAIBrain {
     if (this.buffer.length >= 3) {
       const context = this.buffer.slice(-3).map((tick) => tick.digit);
       const offset = context[0] * 200 + context[1] * 20 + context[2] * 2;
-      const even = atlas.digitTensor[offset] ?? 0;
-      const odd = atlas.digitTensor[offset + 1] ?? 0;
+      const even = this.digitTensor[offset] ?? 0;
+      const odd = this.digitTensor[offset + 1] ?? 0;
       if (even + odd >= 4) add((even + 1) / (even + odd + 2), 1.2);
     }
     if (this.buffer.length >= 1) {
       const key = this.buffer.slice(-7).map((tick) => isEven(tick.digit) ? 'E' : 'O').join('');
-      const suffix = this.satelliteSuffix.get(key);
+      const suffix = this.suffixAtlas.get(key);
       if (suffix && suffix.even + suffix.odd >= 3) add((suffix.even + 1) / (suffix.even + suffix.odd + 2), 1);
     }
     if (this.buffer.length >= 5) {
       const motif = this.buffer.slice(-5).map((tick) => tick.digit).join('');
-      const row = this.satelliteMotifs.get(motif);
+      const row = this.fiveDigitMotifs.get(motif);
       if (row && row.even + row.odd >= 3) add((row.even + 1) / (row.even + row.odd + 2), 1.1);
     }
     const genome = atlas.championGenome;
@@ -665,20 +744,20 @@ export class EvenOddAIBrain {
       const currentParity = isEven(last.digit);
       for (let index = this.buffer.length - 2; index >= 0
         && isEven(this.buffer[index].digit) === currentParity; index--) streak++;
-      const hazard = atlas.streakHazardCurve[Math.min(19, streak - 1)];
+      const hazard = this.streakHazardCurve[Math.min(19, streak - 1)];
       if (hazard && hazard.samples >= 4) {
         add(currentParity ? hazard.continuation : hazard.snapback, 0.45);
       }
 
       const hour = new Date(last.epoch * 1000).getUTCHours();
-      const hourly = atlas.circadianHourProfile[hour];
+      const hourly = this.circadianHourProfile[hour];
       if (hourly && hourly.samples >= 20) add(hourly.evenRate, 0.5);
 
       if (this.buffer.length > 1) {
         const velocity = Math.abs(last.quote - this.buffer[this.buffer.length - 2].quote);
-        const decile = atlas.causalQuoteMatrix.findIndex((row) => velocity <= row.maxDelta);
-        const selectedDecile = decile < 0 ? atlas.causalQuoteMatrix.length - 1 : decile;
-        const causal = atlas.causalQuoteMatrix[selectedDecile];
+        const decile = this.causalQuoteMatrix.findIndex((row) => velocity <= row.maxDelta);
+        const selectedDecile = decile < 0 ? this.causalQuoteMatrix.length - 1 : decile;
+        const causal = this.causalQuoteMatrix[selectedDecile];
         if (causal && causal.samples >= 10) {
           const flipProb = causal.flipProbability;
           add(currentParity ? 1 - flipProb : flipProb, 0.3);
@@ -714,18 +793,45 @@ export class EvenOddAIBrain {
   }
 
   private satelliteRiskMultiplier(): number {
-    const atlas = this.satelliteAtlas;
     const last = this.buffer[this.buffer.length - 1];
-    if (!atlas || !last) return 1;
-    return atlas.martingaleRiskCurve[new Date(last.epoch * 1000).getUTCHours()]?.hazardMultiplier ?? 1;
+    if (!last) return 1;
+    return this.martingaleRiskCurve[new Date(last.epoch * 1000).getUTCHours()]?.hazardMultiplier ?? 1;
   }
 
   private satelliteTrap(): boolean {
     const atlas = this.satelliteAtlas;
-    if (!atlas || this.satelliteInfluence() === 0 || this.buffer.length < 4) return false;
+    if (!atlas || this.satelliteInfluence() === 0 || this.buffer.length < 5) return false;
     const motif = this.buffer.slice(-5).map((tick) => tick.digit).join('');
     const trap = atlas.trapVulnerabilityMap.find((row) => row.motif === motif);
     return !!trap && trap.samples >= 20 && trap.vulnerability >= 0.7;
+  }
+
+  private satelliteMotifSignal(): { even: boolean; boost: number; consensusBoost: number } | null {
+    if (!this.satelliteAtlas || this.satelliteInfluence() === 0 || this.buffer.length < 5) return null;
+    const motif = this.buffer.slice(-5).map((tick) => tick.digit).join('');
+    const row = this.fiveDigitMotifs.get(motif);
+    if (!row || row.even + row.odd < 100) return null;
+    const even = row.evenWinRate >= row.oddWinRate;
+    const winRate = even ? row.evenWinRate : row.oddWinRate;
+    if (!Number.isFinite(winRate) || winRate < 0.55) return null;
+    const edge = winRate - 0.5;
+    return {
+      even,
+      boost: Math.min(0.042, edge * 0.42),
+      consensusBoost: Math.min(0.12, edge * 1.2),
+    };
+  }
+
+  private satelliteTag(
+    motifSignal: { even: boolean; boost: number; consensusBoost: number } | null,
+    satelliteTrap: boolean,
+  ): string {
+    const ticks = this.satelliteAtlas?.totalTicksHarvested ?? 0;
+    if (!ticks) return '';
+    if (satelliteTrap) return 'Trap Guard';
+    if (motifSignal) return `Motif +${(motifSignal.boost * 100).toFixed(1)}%`;
+    if (ticks >= 32_000 && (this.satelliteAtlas?.championBrier ?? 1) <= 0.24) return '32-Clone DNA';
+    return `Atlas ${Math.floor(ticks / 1_000)}k`;
   }
 
   private suffixModel(features: number[]): number {

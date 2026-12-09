@@ -63,6 +63,8 @@ const EMPTY_DECISION: EvenOddDecision = {
   ticksTrained: 0,
   livePayout: 0,
   martingaleStep: 0,
+  satelliteInfluence: 0,
+  satelliteTag: '',
   featureVector: [],
 };
 
@@ -588,6 +590,7 @@ export function useEvenOddBot({
     status,
     satelliteTicks,
     satelliteError,
+    satelliteTag: decision.satelliteTag,
     resetBrain,
     isRunning,
     stop,

@@ -14,6 +14,7 @@ export interface EvenOddBotControls {
   status: string;
   error: string | null;
   satelliteTicks: number;
+  satelliteTag?: string;
   satelliteError: string | null;
   canStart: boolean;
   onToggle: () => void;
@@ -32,6 +33,7 @@ export function EvenOddBotPanel({
   status,
   error,
   satelliteTicks,
+  satelliteTag,
   satelliteError,
 }: Pick<
   EvenOddBotControls,
@@ -46,6 +48,7 @@ export function EvenOddBotPanel({
   | 'status'
   | 'error'
   | 'satelliteTicks'
+  | 'satelliteTag'
   | 'satelliteError'
 >) {
   return (
@@ -113,6 +116,7 @@ export function EvenOddBotPanel({
         {error ? `Error: ${error}` : status}
         {' · Satellite: '}
         {satelliteTicks.toLocaleString()} ticks
+        {satelliteTag ? ` · ${satelliteTag}` : ''}
         {satelliteError ? ` · ${satelliteError}` : ''}
       </p>
     </div>

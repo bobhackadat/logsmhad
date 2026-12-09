@@ -730,6 +730,7 @@ export function DigitsView({
               status={evenOddBot.status}
               error={evenOddBot.error}
               satelliteTicks={evenOddBot.satelliteTicks}
+              satelliteTag={evenOddBot.satelliteTag}
               satelliteError={evenOddBot.satelliteError}
             />
           )}
