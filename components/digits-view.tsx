@@ -220,6 +220,9 @@ export function DigitsView({
   const [isEvenOddBotRunning, setIsEvenOddBotRunning] = useState(false);
   const [martingaleMultiplier, setMartingaleMultiplier] = useState(2.1);
   const [maxMartingaleSteps, setMaxMartingaleSteps] = useState(4);
+  const [takeProfit, setTakeProfit] = useState<number | undefined>();
+  const [stopLoss, setStopLoss] = useState<number | undefined>();
+  const stopEvenOddBotFromHook = useCallback(() => setIsEvenOddBotRunning(false), []);
   const evenOddSymbol = tradeType === 'even-odd'
     ? activeSymbol?.underlying_symbol ?? null
     : null;
@@ -235,7 +238,10 @@ export function DigitsView({
     duration,
     martingaleMultiplier,
     maxMartingaleSteps,
+    takeProfit,
+    stopLoss,
     isRunning: isEvenOddBotRunning,
+    onStop: stopEvenOddBotFromHook,
     pipSize,
   });
   const stopEvenOddBot = evenOddBot.stop;
@@ -268,6 +274,10 @@ export function DigitsView({
     setMartingaleMultiplier,
     maxMartingaleSteps,
     setMaxMartingaleSteps,
+    takeProfit,
+    setTakeProfit,
+    stopLoss,
+    setStopLoss,
     status: evenOddBot.status,
     error: evenOddBot.error,
     canStart: canStartEvenOddBot,
@@ -714,6 +724,10 @@ export function DigitsView({
               setMartingaleMultiplier={setMartingaleMultiplier}
               maxMartingaleSteps={maxMartingaleSteps}
               setMaxMartingaleSteps={setMaxMartingaleSteps}
+              takeProfit={takeProfit}
+              setTakeProfit={setTakeProfit}
+              stopLoss={stopLoss}
+              setStopLoss={setStopLoss}
               status={evenOddBot.status}
               error={evenOddBot.error}
             />

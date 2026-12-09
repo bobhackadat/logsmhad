@@ -28,6 +28,8 @@ export interface UseEvenOddBotParams {
   duration?: number;
   martingaleMultiplier?: number;
   maxMartingaleSteps?: number;
+  takeProfit?: number;
+  stopLoss?: number;
   isRunning: boolean;
   onStop?: (reason?: string) => void;
   pipSize?: number;
@@ -90,6 +92,8 @@ export function useEvenOddBot({
   duration = 1,
   martingaleMultiplier = 2.1,
   maxMartingaleSteps = 4,
+  takeProfit,
+  stopLoss,
   isRunning,
   onStop,
   pipSize = 2,
@@ -115,12 +119,24 @@ export function useEvenOddBot({
   const rateLimitUntilRef = useRef(0);
   const rateLimitToastShownRef = useRef(false);
   const isRunningRef = useRef(isRunning);
+  const sessionProfitRef = useRef(0);
+  const protectedStopStatusRef = useRef<string | null>(null);
   const executionIdRef = useRef(0);
   const mountedRef = useRef(true);
   const executeRef = useRef<(aiDecision: EvenOddDecision) => Promise<void>>(async () => undefined);
   const stop = useCallback(() => {
     isRunningRef.current = false;
   }, []);
+  const stopForProtection = useCallback((message: string) => {
+    isRunningRef.current = false;
+    stepRef.current = 0;
+    stakeRef.current = roundStake(baseStake);
+    setMartingaleStep(0);
+    setCurrentStake(stakeRef.current);
+    protectedStopStatusRef.current = message;
+    setStatus(message);
+    onStop?.();
+  }, [baseStake, onStop]);
   const recordRequestError = useCallback((requestError: unknown) => {
     const message = apiError(requestError);
     const rateLimitText = isDerivApiError(requestError)
@@ -143,8 +159,20 @@ export function useEvenOddBot({
   }, []);
 
   useEffect(() => {
+    const started = isRunning && !isRunningRef.current;
     isRunningRef.current = isRunning;
-    setStatus(isRunning ? 'Scanning (Waiting for ticks...)' : 'Idle — Tap ATM to start');
+    if (started) {
+      sessionProfitRef.current = 0;
+      protectedStopStatusRef.current = null;
+      setStatus('Scanning (Waiting for ticks...)');
+    } else if (!isRunning) {
+      if (protectedStopStatusRef.current) {
+        setStatus(protectedStopStatusRef.current);
+        protectedStopStatusRef.current = null;
+      } else {
+        setStatus('Idle — Tap ATM to start');
+      }
+    }
   }, [isRunning]);
 
   useEffect(() => {
@@ -267,6 +295,18 @@ export function useEvenOddBot({
 
     try {
       setLastSkipReason(null);
+      if (stopLoss && stopLoss > 0) {
+        const remainingBudget = Math.abs(stopLoss) + sessionProfitRef.current;
+        const maxStake = Math.floor(remainingBudget * 100) / 100;
+        if (maxStake < 0.35) {
+          stopForProtection('Stop Loss budget below $0.35 — bot stopped.');
+          return;
+        }
+        if (stakeRef.current > maxStake) {
+          stakeRef.current = maxStake;
+          setCurrentStake(stakeRef.current);
+        }
+      }
       const stake = roundStake(stakeRef.current);
       const tradeCurrency = currency.trim() || 'USD';
       if (!isRunningRef.current) return;
@@ -316,6 +356,20 @@ export function useEvenOddBot({
           : false);
       brainRef.current?.recordTradeOutcome(contractType, won);
       setTradeCount((count) => count + 1);
+      const contractProfit = Number(settlement.profit ?? 0);
+      if (Number.isFinite(contractProfit)) {
+        sessionProfitRef.current += contractProfit;
+      }
+
+      if (takeProfit && takeProfit > 0 && sessionProfitRef.current >= takeProfit) {
+        stopForProtection(`Take Profit reached (+$${sessionProfitRef.current.toFixed(2)})!`);
+        return;
+      }
+      if (stopLoss && stopLoss > 0 &&
+        sessionProfitRef.current <= -Math.abs(stopLoss)) {
+        stopForProtection(`Stop Loss triggered (-$${Math.abs(sessionProfitRef.current).toFixed(2)})!`);
+        return;
+      }
 
       if (won) {
         stepRef.current = 0;
@@ -331,6 +385,15 @@ export function useEvenOddBot({
           stepRef.current = 0;
           stakeRef.current = roundStake(baseStake);
         }
+      }
+      if (stopLoss && stopLoss > 0) {
+        const remainingBudget = Math.abs(stopLoss) + sessionProfitRef.current;
+        const maxStake = Math.floor(remainingBudget * 100) / 100;
+        if (maxStake < 0.35) {
+          stopForProtection('Stop Loss budget below $0.35 — bot stopped.');
+          return;
+        }
+        stakeRef.current = Math.min(stakeRef.current, maxStake);
       }
       setMartingaleStep(stepRef.current);
       setCurrentStake(stakeRef.current);
@@ -349,8 +412,12 @@ export function useEvenOddBot({
     isConnected,
     maxMartingaleSteps,
     martingaleMultiplier,
+    onStop,
     recordRequestError,
     recordContract,
+    stopForProtection,
+    stopLoss,
+    takeProfit,
     symbol,
     waitForSettlement,
     ws,
