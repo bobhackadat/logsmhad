@@ -158,6 +158,8 @@ export function useEvenOddBot({
     socket: DerivWS,
     contractId: number,
     initialContract: unknown,
+    tradeDuration: number,
+    safetyTimeoutMs: number,
   ): Promise<OpenPosition> => {
     if (terminal(initialContract) &&
       (initialContract as OpenPosition).contract_id === contractId) return initialContract as OpenPosition;
@@ -167,10 +169,12 @@ export function useEvenOddBot({
       let finished = false;
       let timeout: ReturnType<typeof setTimeout>;
       let fallback: ReturnType<typeof setTimeout>;
+      let fallbackInterval: ReturnType<typeof setInterval> | null = null;
 
       const cleanup = () => {
         clearTimeout(timeout);
         clearTimeout(fallback);
+        if (fallbackInterval) clearInterval(fallbackInterval);
         if (subscription) void subscription.unsubscribe();
       };
       const finish = (contract: OpenPosition) => {
@@ -180,14 +184,29 @@ export function useEvenOddBot({
         resolve(contract);
       };
 
-      timeout = setTimeout(() => {
+      timeout = setTimeout(async () => {
+        if (finished) return;
+        try {
+          const response = await socket.send<{ proposal_open_contract?: unknown }>({
+            proposal_open_contract: 1,
+            contract_id: contractId,
+          });
+          const contract = response.proposal_open_contract;
+          if (contract && terminal(contract) && contract.contract_id === contractId) {
+            finish(contract);
+          }
+        } catch {
+          // Keep the settlement timeout as the reported error if the final check fails.
+        }
         if (finished) return;
         finished = true;
         cleanup();
-        reject(new Error(`Contract ${contractId} did not settle within 12 seconds`));
-      }, 12_000);
+        reject(new Error(
+          `Contract ${contractId} did not settle within ${Math.ceil(safetyTimeoutMs / 1_000)} seconds`,
+        ));
+      }, safetyTimeoutMs);
 
-      fallback = setTimeout(() => {
+      const pollSettlement = () => {
         void socket.send<{ proposal_open_contract?: unknown }>({
           proposal_open_contract: 1,
           contract_id: contractId,
@@ -195,7 +214,11 @@ export function useEvenOddBot({
           const contract = response.proposal_open_contract;
           if (contract && terminal(contract) && contract.contract_id === contractId) finish(contract);
         }).catch(() => undefined);
-      }, 1500);
+      };
+      fallback = setTimeout(() => {
+        pollSettlement();
+        fallbackInterval = setInterval(pollSettlement, 2_000);
+      }, Math.max(2_500, Math.round(tradeDuration * 2_200 + 1_000)));
 
       socket.subscribe(
         { proposal_open_contract: 1, contract_id: contractId, subscribe: 1 },
@@ -229,19 +252,22 @@ export function useEvenOddBot({
     rateLimitToastShownRef.current = false;
     busyRef.current = true;
     const executionId = ++executionIdRef.current;
+    const tradeDuration = Number.isFinite(duration) ? Math.max(1, Math.floor(duration)) : 1;
+    const safetyTimeoutMs = Math.max(18_000, Math.round(tradeDuration * 3_500 + 8_000));
     const safetyTimeout = setTimeout(() => {
       if (executionIdRef.current !== executionId) return;
       executionIdRef.current++;
       busyRef.current = false;
       if (mountedRef.current && isRunningRef.current) {
-        setError('Even/Odd trade exceeded the 12-second safety timeout.');
+        setError(
+          `Even/Odd trade exceeded the ${Math.ceil(safetyTimeoutMs / 1_000)}-second safety timeout.`,
+        );
       }
-    }, 12_000);
+    }, safetyTimeoutMs);
 
     try {
       setLastSkipReason(null);
       const stake = roundStake(stakeRef.current);
-      const tradeDuration = Number.isFinite(duration) ? Math.max(1, Math.floor(duration)) : 1;
       const tradeCurrency = currency.trim() || 'USD';
       if (!isRunningRef.current) return;
       const contractType = aiDecision.side;
@@ -273,7 +299,14 @@ export function useEvenOddBot({
 
       setError(null);
       setStatus(`Monitoring ${contractType} contract...`);
-      const settlement = await waitForSettlement(ws, buy.buy.contract_id, buy.buy);
+      clearTimeout(safetyTimeout);
+      const settlement = await waitForSettlement(
+        ws,
+        buy.buy.contract_id,
+        buy.buy,
+        tradeDuration,
+        safetyTimeoutMs,
+      );
       if (executionIdRef.current !== executionId) return;
 
       recordContract(settlement);
