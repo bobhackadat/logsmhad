@@ -13,6 +13,8 @@ export interface EvenOddBotControls {
   setStopLoss: (value: number | undefined) => void;
   status: string;
   error: string | null;
+  satelliteTicks: number;
+  satelliteError: string | null;
   canStart: boolean;
   onToggle: () => void;
   onResetBrain: () => void;
@@ -29,6 +31,8 @@ export function EvenOddBotPanel({
   setStopLoss,
   status,
   error,
+  satelliteTicks,
+  satelliteError,
 }: Pick<
   EvenOddBotControls,
   | 'martingaleMultiplier'
@@ -41,6 +45,8 @@ export function EvenOddBotPanel({
   | 'setStopLoss'
   | 'status'
   | 'error'
+  | 'satelliteTicks'
+  | 'satelliteError'
 >) {
   return (
     <div className="space-y-2 pt-2">
@@ -101,10 +107,13 @@ export function EvenOddBotPanel({
       </div>
       <p
         aria-live="polite"
-        className={`col-span-2 truncate text-[11px] ${error ? 'text-destructive' : 'text-muted-foreground'}`}
-        title={error ? `Error: ${error}` : status}
+        className={`col-span-2 truncate text-[11px] ${error || satelliteError ? 'text-destructive' : 'text-muted-foreground'}`}
+        title={error ? `Error: ${error}` : satelliteError ? `Satellite: ${satelliteError}` : status}
       >
         {error ? `Error: ${error}` : status}
+        {' · Satellite: '}
+        {satelliteTicks.toLocaleString()} ticks
+        {satelliteError ? ` · ${satelliteError}` : ''}
       </p>
     </div>
   );

@@ -38,7 +38,6 @@ import type {
 import type { ContractMode, TradeType, DigitStats } from '../lib/types';
 import { useSessionTradeTracking } from '@/hooks/use-session-stats';
 import { useEvenOddBot } from '@/hooks/use-even-odd-bot';
-import { resetEvenOddBrainMemory } from '@/lib/even-odd-ai-brain';
 import { ALL_CONTROL_KEYS } from '../lib/app-config';
 import type { ControlKey, DigitsAppConfig } from '../lib/app-config';
 
@@ -280,11 +279,11 @@ export function DigitsView({
     setStopLoss,
     status: evenOddBot.status,
     error: evenOddBot.error,
+    satelliteTicks: evenOddBot.satelliteTicks,
+    satelliteError: evenOddBot.satelliteError,
     canStart: canStartEvenOddBot,
     onToggle: toggleEvenOddBot,
-    onResetBrain: () => {
-      if (evenOddSymbol) resetEvenOddBrainMemory(evenOddSymbol);
-    },
+    onResetBrain: evenOddBot.resetBrain,
   };
 
   const hedgeBotPanel = tradeType === 'over-under' ? (
@@ -730,6 +729,8 @@ export function DigitsView({
               setStopLoss={setStopLoss}
               status={evenOddBot.status}
               error={evenOddBot.error}
+              satelliteTicks={evenOddBot.satelliteTicks}
+              satelliteError={evenOddBot.satelliteError}
             />
           )}
         </PinnedBuyBar>

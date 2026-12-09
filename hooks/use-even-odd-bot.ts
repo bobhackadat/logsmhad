@@ -11,6 +11,7 @@ import type {
 } from '@deriv/core';
 import { getLastDigit } from '@/lib/digit-stats';
 import { EvenOddAIBrain } from '@/lib/even-odd-ai-brain';
+import { EvenOddSatelliteBrain } from '@/lib/even-odd-satellite-brain';
 import type {
   EvenOddDecision,
   EvenOddRegime,
@@ -102,8 +103,12 @@ export function useEvenOddBot({
   const { recordContract } = useSessionStats();
   const brainRef = useRef<EvenOddAIBrain | null>(null);
   if (!brainRef.current) brainRef.current = new EvenOddAIBrain(symbol ?? undefined);
+  const satelliteRef = useRef<EvenOddSatelliteBrain | null>(null);
+  if (!satelliteRef.current) satelliteRef.current = new EvenOddSatelliteBrain();
 
   const [decision, setDecision] = useState<EvenOddDecision>(EMPTY_DECISION);
+  const [satelliteTicks, setSatelliteTicks] = useState(0);
+  const [satelliteError, setSatelliteError] = useState<string | null>(null);
   const [currentTick, setCurrentTick] = useState<Tick | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [lastSkipReason, setLastSkipReason] = useState<string | null>(null);
@@ -124,6 +129,13 @@ export function useEvenOddBot({
   const executionIdRef = useRef(0);
   const mountedRef = useRef(true);
   const executeRef = useRef<(aiDecision: EvenOddDecision) => Promise<void>>(async () => undefined);
+  const resetBrain = useCallback(() => {
+    satelliteRef.current?.resetMemory();
+    brainRef.current?.resetMemory();
+    setSatelliteTicks(0);
+    setSatelliteError(null);
+    setDecision(EMPTY_DECISION);
+  }, []);
   const stop = useCallback(() => {
     isRunningRef.current = false;
   }, []);
@@ -157,6 +169,26 @@ export function useEvenOddBot({
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
+
+  useEffect(() => {
+    const satellite = satelliteRef.current;
+    const brain = brainRef.current;
+    if (!satellite || !brain || !ws || !isConnected || !symbol) {
+      satellite?.stop();
+      setSatelliteTicks(0);
+      return;
+    }
+    brain.setSymbol(symbol);
+    satellite.start(ws, symbol, pipSize, {
+      onAtlas: (atlas) => {
+        brain.ingestSatelliteAtlas(atlas);
+        setSatelliteError(null);
+      },
+      onCount: setSatelliteTicks,
+      onError: setSatelliteError,
+    });
+    return () => satellite.stop();
+  }, [isConnected, pipSize, symbol, ws]);
 
   useEffect(() => {
     const started = isRunning && !isRunningRef.current;
@@ -554,6 +586,9 @@ export function useEvenOddBot({
     currentStake,
     tradeCount,
     status,
+    satelliteTicks,
+    satelliteError,
+    resetBrain,
     isRunning,
     stop,
     regime: decision.regime as EvenOddRegime,

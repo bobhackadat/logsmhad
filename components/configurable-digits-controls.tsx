@@ -911,6 +911,8 @@ export function ConfigurableDigitsControls(props: ConfigurableDigitsControlsProp
             setStopLoss={evenOddBot.setStopLoss}
             status={evenOddBot.status}
             error={evenOddBot.error}
+            satelliteTicks={evenOddBot.satelliteTicks}
+            satelliteError={evenOddBot.satelliteError}
           />
         )}
       </>
@@ -1041,13 +1043,18 @@ export function ConfigurableDigitsControls(props: ConfigurableDigitsControlsProp
             </Button>
           )}
           {tradeType === 'even-odd' && evenOddBot && (
-            <button
-              type="button"
-              onClick={evenOddBot.onResetBrain}
-              className="text-xs text-muted-foreground/70 underline-offset-4 hover:text-muted-foreground hover:underline"
-            >
-              <Localize i18n_default_text="Reset Brain" />
-            </button>
+            <>
+              <span className="text-xs text-muted-foreground/70">
+                Satellite: {evenOddBot.satelliteTicks.toLocaleString()} ticks
+              </span>
+              <button
+                type="button"
+                onClick={evenOddBot.onResetBrain}
+                className="text-xs text-muted-foreground/70 underline-offset-4 hover:text-muted-foreground hover:underline"
+              >
+                <Localize i18n_default_text="Reset Brain" />
+              </button>
+            </>
           )}
         </div>
       )}
